@@ -1,0 +1,27 @@
+# Build artifacts
+*.exe
+*.dll
+*.obj
+*.pdb
+*.idb
+*.ilk
+*.exp
+*.lib
+
+# Visual Studio
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.opensdf
+*.sdf
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# OS
+Thumbs.db
+.DS_Store

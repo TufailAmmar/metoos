@@ -1,0 +1,54 @@
+name: Build x86 HWID DLL & Injectors
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x86 build environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Verify compiler
+        shell: cmd
+        run: cl.exe
+
+      - name: Build txdhgRecon.dll
+        shell: cmd
+        run: |
+          cl /D_M_IX86 /DLL txdhgRecon_fixed.cpp CpuidTrap.cpp ^
+            /link /OUT:txdhgRecon.dll iphlpapi.lib ole32.lib oleaut32.lib uuid.lib
+          dir txdhgRecon.dll
+
+      - name: Build IdigsRecon.exe
+        shell: cmd
+        run: |
+          cl /D_M_IX86 IdigsRecon_Advanced.cpp /link /OUT:IdigsRecon.exe
+          dir IdigsRecon.exe
+
+      - name: Build Writer.exe
+        shell: cmd
+        run: |
+          cl Writer.cpp /link /OUT:Writer.exe
+          dir Writer.exe
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86-binaries
+          path: |
+            txdhgRecon.dll
+            IdigsRecon.exe
+            Writer.exe
+          retention-days: 7
