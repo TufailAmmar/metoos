@@ -654,6 +654,7 @@ static BOOL ManualResolveImports(HANDLE hProc, PVOID remoteImage, PVOID localBuf
         while (origThunk[i].u1.Ordinal)
         {
             FARPROC funcAddr = NULL;
+            char funcName[256] = {0};
 
             if (IMAGE_SNAP_BY_ORDINAL(origThunk[i].u1.Ordinal))
             {
@@ -664,7 +665,6 @@ static BOOL ManualResolveImports(HANDLE hProc, PVOID remoteImage, PVOID localBuf
                 PIMAGE_IMPORT_BY_NAME importByName =
                     (PIMAGE_IMPORT_BY_NAME)((BYTE*)localBuffer + origThunk[i].u1.AddressOfData);
 
-                char funcName[256] = {0};
                 SIZE_T nameLen = 0;
                 while (importByName->Name[nameLen] && nameLen < sizeof(funcName) - 1)
                     nameLen++;
