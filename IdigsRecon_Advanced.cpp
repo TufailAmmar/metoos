@@ -366,14 +366,89 @@ static BOOL IsDllX86(LPCWSTR dllPath)
 }
 
 // ============================================================
-// Wait for target process to finish loading kernel32.dll
-// Needed when injecting into a CREATE_SUSPENDED process: the
-// loader hasn't finished yet, so GetModuleBaseByPEB returns NULL.
-// Polls for up to 10 seconds; returns immediately if already loaded.
+// Prime the target's loader by briefly resuming all threads so the
+// PEB module list gets populated (kernel32.dll, etc.), then suspend
+// again. Required for CREATE_SUSPENDED targets where PEB is empty
+// until the loader runs at least once.
 // ============================================================
 
-static BOOL WaitForModuleLoaded(HANDLE hProc, LPCWSTR moduleName, DWORD timeoutMs)
+static BOOL PrimeTargetLoader(HANDLE hProc)
 {
+    DWORD targetPid = GetProcessId(hProc);
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (hSnap == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    THREADENTRY32 te = { 0 };
+    te.dwSize = sizeof(te);
+
+    BOOL resumedAny = FALSE;
+    if (Thread32First(hSnap, &te))
+    {
+        do
+        {
+            if (te.th32OwnerProcessID == targetPid)
+            {
+                HANDLE hThread = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
+                if (hThread)
+                {
+                    ResumeThread(hThread); // bring suspend count to 0 so loader runs
+                    resumedAny = TRUE;
+                    CloseHandle(hThread);
+                }
+            }
+        } while (Thread32Next(hSnap, &te));
+    }
+    CloseHandle(hSnap);
+
+    if (!resumedAny)
+        return FALSE;
+
+    // Give the loader time to populate the PEB module list
+    Sleep(500);
+
+    // Suspend all threads again
+    hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (hSnap == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    te.dwSize = sizeof(te);
+    if (Thread32First(hSnap, &te))
+    {
+        do
+        {
+            if (te.th32OwnerProcessID == targetPid)
+            {
+                HANDLE hThread = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
+                if (hThread)
+                {
+                    SuspendThread(hThread);
+                    CloseHandle(hThread);
+                }
+            }
+        } while (Thread32Next(hSnap, &te));
+    }
+    CloseHandle(hSnap);
+
+    return TRUE;
+}
+
+// ============================================================
+// Ensure a module is present in the target's PEB. For already-running
+// processes this succeeds immediately. For CREATE_SUSPENDED targets the
+// PEB is empty, so we briefly resume threads to let the loader populate
+// it, then wait for the module to appear.
+// ============================================================
+
+static BOOL EnsureModuleLoaded(HANDLE hProc, LPCWSTR moduleName, DWORD timeoutMs)
+{
+    if (GetModuleBaseByPEB(hProc, moduleName))
+        return TRUE;
+
+    // PEB is empty - likely CREATE_SUSPENDED. Prime the loader.
+    if (!PrimeTargetLoader(hProc))
+        return FALSE;
+
     DWORD start = GetTickCount();
     while (GetTickCount() - start < timeoutMs)
     {
@@ -400,8 +475,8 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    // Wait for the target to finish loading kernel32 (critical for CREATE_SUSPENDED targets)
-    if (!WaitForModuleLoaded(hProc, L"kernel32.dll", 10000))
+    // Ensure kernel32 is in the target PEB (primes loader for CREATE_SUSPENDED targets)
+    if (!EnsureModuleLoaded(hProc, L"kernel32.dll", 10000))
     {
         fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
         CloseHandle(hProc);
@@ -478,8 +553,8 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    // Wait for the target to finish loading kernel32 (critical for CREATE_SUSPENDED targets)
-    if (!WaitForModuleLoaded(hProc, L"kernel32.dll", 10000))
+    // Ensure kernel32 is in the target PEB (primes loader for CREATE_SUSPENDED targets)
+    if (!EnsureModuleLoaded(hProc, L"kernel32.dll", 10000))
     {
         fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
         CloseHandle(hProc);
@@ -573,8 +648,8 @@ static BOOL InjectDllAPC(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    // Wait for the target to finish loading kernel32 (critical for CREATE_SUSPENDED targets)
-    if (!WaitForModuleLoaded(hProc, L"kernel32.dll", 10000))
+    // Ensure kernel32 is in the target PEB (primes loader for CREATE_SUSPENDED targets)
+    if (!EnsureModuleLoaded(hProc, L"kernel32.dll", 10000))
     {
         fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
         CloseHandle(hProc);
