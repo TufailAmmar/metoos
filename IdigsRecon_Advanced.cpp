@@ -366,10 +366,15 @@ static BOOL IsDllX86(LPCWSTR dllPath)
 }
 
 // ============================================================
-// Prime the target's loader by briefly resuming all threads so the
-// PEB module list gets populated (kernel32.dll, etc.), then suspend
-// again. Required for CREATE_SUSPENDED targets where PEB is empty
-// until the loader runs at least once.
+// Prime the target's loader by resuming all threads so the PEB
+// module list gets populated (kernel32.dll, etc.). Required for
+// CREATE_SUSPENDED targets where PEB is empty until the loader
+// runs at least once.
+//
+// Threads are LEFT RUNNING after priming: re-suspending them can
+// leave a thread suspended while holding the Windows loader lock,
+// which would deadlock any later LoadLibraryW call from an injected
+// thread (classic loader-lock deadlock).
 // ============================================================
 
 static BOOL PrimeTargetLoader(HANDLE hProc)
@@ -406,29 +411,6 @@ static BOOL PrimeTargetLoader(HANDLE hProc)
 
     // Give the loader time to populate the PEB module list
     Sleep(500);
-
-    // Suspend all threads again
-    hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (hSnap == INVALID_HANDLE_VALUE)
-        return FALSE;
-
-    te.dwSize = sizeof(te);
-    if (Thread32First(hSnap, &te))
-    {
-        do
-        {
-            if (te.th32OwnerProcessID == targetPid)
-            {
-                HANDLE hThread = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
-                if (hThread)
-                {
-                    SuspendThread(hThread);
-                    CloseHandle(hThread);
-                }
-            }
-        } while (Thread32Next(hSnap, &te));
-    }
-    CloseHandle(hSnap);
 
     return TRUE;
 }
@@ -525,7 +507,7 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    DWORD waitResult = WaitForSingleObject(hThread, INFINITE);
+    DWORD waitResult = WaitForSingleObject(hThread, 30000); // 30s timeout, never hang forever
     DWORD exitCode = 0;
     if (waitResult == WAIT_OBJECT_0)
         GetExitCodeThread(hThread, &exitCode);
@@ -616,7 +598,7 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    DWORD waitResult = WaitForSingleObject(hThread, INFINITE);
+    DWORD waitResult = WaitForSingleObject(hThread, 30000); // 30s timeout, never hang forever
     DWORD exitCode = 0;
     if (waitResult == WAIT_OBJECT_0)
         GetExitCodeThread(hThread, &exitCode);
