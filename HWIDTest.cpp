@@ -74,27 +74,6 @@ static void TestComputerName(void)
 }
 
 // ============================================================
-// 3. Computer Name (GetComputerNameExW)
-// ============================================================
-
-static void TestComputerName(void)
-{
-    WCHAR name[MAX_PATH] = {0};
-    DWORD size = MAX_PATH;
-
-    BOOL ok = GetComputerNameExW(ComputerNamePhysicalDnsHostname, name, &size);
-    printf("[ComputerName] GetComputerNameExW(PhysicalDnsHostname)\n");
-    printf("  ok=%d  Name=", ok);
-    PrintWStr(name, size);
-    printf("\n");
-
-    ok = GetComputerNameExW(ComputerNameNetBIOS, name, &size);
-    printf("  NetBIOS: ok=%d  Name=", ok);
-    PrintWStr(name, size);
-    printf("\n");
-}
-
-// ============================================================
 // 3b. MAC Addresses (GetAdaptersInfo — older API, no _WIN32_WINNT gate)
 // ============================================================
 
