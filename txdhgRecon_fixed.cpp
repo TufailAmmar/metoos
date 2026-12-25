@@ -673,6 +673,7 @@ static BOOL IsModuleNameMatch(const wchar_t* module_name, const wchar_t* target)
 static const wchar_t* g_target_list[] =
 {
     L"FenixToolPro.exe",
+    L"PandoraTool.exe",
     L"TSM-PRO-Edition.exe",
     L"DFT_Pro.exe",
     L"Maintenance.exe",
@@ -729,6 +730,7 @@ static BYTE ParseHexByte(LPCWSTR hex)
 static DWORD DetermineHookGroups(void)
 {
     DWORD groups = HOOK_ALL;
+    BOOL explicitConfig = FALSE;
 
     // 1. Environment variable override
     wchar_t envBuf[64] = { 0 };
@@ -736,6 +738,7 @@ static DWORD DetermineHookGroups(void)
     if (envLen > 0 && envLen < 64)
     {
         groups = ParseHexDword(envBuf);
+        explicitConfig = TRUE;
         return groups;
     }
 
@@ -748,30 +751,38 @@ static DWORD DetermineHookGroups(void)
         {
             DWORD configFlags = *(DWORD*)pView;
             if (configFlags != 0)
+            {
                 groups = configFlags;
+                explicitConfig = TRUE;
+            }
             UnmapViewOfFile(pView);
         }
         CloseHandle(hMap);
     }
 
-    // 3. Process-name gating: only hook if this is a known target
-    wchar_t exeName[MAX_PATH] = { 0 };
-    GetModuleFileNameW(NULL, exeName, MAX_PATH);
-    const wchar_t* slash = txdhg_wcsrchr(exeName, L'\\');
-    const wchar_t* baseName = slash ? slash + 1 : exeName;
-
-    BOOL isTarget = FALSE;
-    for (int i = 0; g_target_list[i]; i++)
+    // 3. Process-name gating: only apply as default when no explicit config.
+    //    If the user (or Writer) explicitly set hook groups via shared memory
+    //  or env var, respect that — don't override to HOOK_NONE.
+    if (!explicitConfig)
     {
-        if (lstrcmpiW(baseName, g_target_list[i]) == 0)
-        {
-            isTarget = TRUE;
-            break;
-        }
-    }
+        wchar_t exeName[MAX_PATH] = { 0 };
+        GetModuleFileNameW(NULL, exeName, MAX_PATH);
+        const wchar_t* slash = txdhg_wcsrchr(exeName, L'\\');
+        const wchar_t* baseName = slash ? slash + 1 : exeName;
 
-    if (!isTarget)
-        groups = HOOK_NONE;
+        BOOL isTarget = FALSE;
+        for (int i = 0; g_target_list[i]; i++)
+        {
+            if (lstrcmpiW(baseName, g_target_list[i]) == 0)
+            {
+                isTarget = TRUE;
+                break;
+            }
+        }
+
+        if (!isTarget)
+            groups = HOOK_NONE;
+    }
 
     return groups;
 }
