@@ -53,6 +53,11 @@ static HANDLE g_maps[HWID_SHARED_NAMES_COUNT + 1]; // 4 HWID + 1 config
 static LPVOID g_views[HWID_SHARED_NAMES_COUNT + 1];
 static int g_mapCount = 0;
 
+// Job object handle — ties target lifetime to Writer.
+// When Writer exits (normally or force-killed), all processes in the job
+// are killed automatically via JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+static HANDLE g_job = NULL;
+
 static BOOL CreateSharedBlock(LPCWSTR name, LPCVOID data, DWORD dataSize, DWORD mapSize)
 {
     HANDLE hMap = CreateFileMappingW(
@@ -249,6 +254,25 @@ int wmain(int argc, wchar_t* argv[])
     wprintf(L"[+] Hook groups mask: 0x%08X\n", hookGroups);
 
     // -----------------------------------------------------------------
+    // Job object: tie target lifetime to Writer. When Writer exits
+    // (normally or force-killed), the target is killed automatically.
+    // -----------------------------------------------------------------
+    g_job = CreateJobObjectW(NULL, NULL);
+    if (g_job)
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = { 0 };
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(g_job, JobObjectExtendedLimitInformation,
+                                     &jeli, sizeof(jeli)))
+        {
+            wprintf(L"[!] SetInformationJobObject failed: %lu (target won't die on Writer exit)\n",
+                    GetLastError());
+            CloseHandle(g_job);
+            g_job = NULL;
+        }
+    }
+
+    // -----------------------------------------------------------------
     // Step 3: Launch target SUSPENDED (Writer owns this process)
     // -----------------------------------------------------------------
     STARTUPINFOW si = { 0 };
@@ -263,6 +287,7 @@ int wmain(int argc, wchar_t* argv[])
             CREATE_SUSPENDED, NULL, NULL, &si, &pi))
     {
         wprintf(L"[!] CreateProcessW failed: %lu\n", GetLastError());
+        if (g_job) { CloseHandle(g_job); g_job = NULL; }
         CleanupAll();
         return 1;
     }
@@ -271,6 +296,15 @@ int wmain(int argc, wchar_t* argv[])
     DWORD targetTid = GetProcessId(pi.hThread);
     wprintf(L"[+] Target launched suspended: PID=%lu, TID=%lu\n",
             targetPid, targetTid);
+
+    // Assign target to job so it dies when Writer exits
+    if (g_job)
+    {
+        if (!AssignProcessToJobObject(g_job, pi.hProcess))
+        {
+            wprintf(L"[!] AssignProcessToJobObject failed: %lu\n", GetLastError());
+        }
+    }
 
     // -----------------------------------------------------------------
     // Step 4: Call injector with the PID we just created + DLL path
@@ -299,6 +333,7 @@ int wmain(int argc, wchar_t* argv[])
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        if (g_job) { CloseHandle(g_job); g_job = NULL; }
         CleanupAll();
         return 1;
     }
@@ -327,6 +362,7 @@ int wmain(int argc, wchar_t* argv[])
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        if (g_job) { CloseHandle(g_job); g_job = NULL; }
         CleanupAll();
         wprintf(L"[+] Writer done.\n");
         return 1;
@@ -347,6 +383,7 @@ int wmain(int argc, wchar_t* argv[])
 
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    if (g_job) { CloseHandle(g_job); g_job = NULL; }
     CleanupAll();
 
     wprintf(L"[+] Writer done.\n");
