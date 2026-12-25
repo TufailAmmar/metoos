@@ -200,11 +200,29 @@ int wmain(int argc, wchar_t* argv[])
         wprintf(L"[!] Injection failed (exit code %lu). Killing target...\n",
                 injectorExitCode);
         TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        UnmapViewOfFile(pView);
+        CloseHandle(hMap);
+        wprintf(L"[+] Writer done.\n");
+        return 1;
     }
+
+    // -----------------------------------------------------------------
+    // Step 5: Keep Writer alive while target runs so shared memory
+    // blocks stay valid for the injected DLL to read. Writer owns the
+    // named file-mapping handles; if Writer exits, the sections are
+    // destroyed and the DLL can't read them.
+    // -----------------------------------------------------------------
+    wprintf(L"[+] Writer keeping shared memory alive. Waiting for target to exit...\n");
+    WaitForSingleObject(pi.hProcess, INFINITE);
+
+    DWORD targetExitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &targetExitCode);
+    wprintf(L"[+] Target exited with code %lu\n", targetExitCode);
 
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-
     UnmapViewOfFile(pView);
     CloseHandle(hMap);
 
