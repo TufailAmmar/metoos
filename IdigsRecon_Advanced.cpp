@@ -366,6 +366,25 @@ static BOOL IsDllX86(LPCWSTR dllPath)
 }
 
 // ============================================================
+// Wait for target process to finish loading kernel32.dll
+// Needed when injecting into a CREATE_SUSPENDED process: the
+// loader hasn't finished yet, so GetModuleBaseByPEB returns NULL.
+// Polls for up to 10 seconds; returns immediately if already loaded.
+// ============================================================
+
+static BOOL WaitForModuleLoaded(HANDLE hProc, LPCWSTR moduleName, DWORD timeoutMs)
+{
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < timeoutMs)
+    {
+        if (GetModuleBaseByPEB(hProc, moduleName))
+            return TRUE;
+        Sleep(100);
+    }
+    return FALSE;
+}
+
+// ============================================================
 // Running-process injection via CreateRemoteThread
 // ============================================================
 
@@ -377,6 +396,14 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
     if (!IsTargetX86(hProc))
     {
         fwprintf(stderr, L"[!] Target PID %lu is not x86\n", pid);
+        CloseHandle(hProc);
+        return FALSE;
+    }
+
+    // Wait for the target to finish loading kernel32 (critical for CREATE_SUSPENDED targets)
+    if (!WaitForModuleLoaded(hProc, L"kernel32.dll", 10000))
+    {
+        fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
         CloseHandle(hProc);
         return FALSE;
     }
@@ -447,6 +474,14 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
     if (!IsTargetX86(hProc))
     {
         fwprintf(stderr, L"[!] Target PID %lu is not x86\n", pid);
+        CloseHandle(hProc);
+        return FALSE;
+    }
+
+    // Wait for the target to finish loading kernel32 (critical for CREATE_SUSPENDED targets)
+    if (!WaitForModuleLoaded(hProc, L"kernel32.dll", 10000))
+    {
+        fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
         CloseHandle(hProc);
         return FALSE;
     }
@@ -534,6 +569,14 @@ static BOOL InjectDllAPC(DWORD pid, LPCWSTR dll_path)
     if (!IsTargetX86(hProc))
     {
         fwprintf(stderr, L"[!] Target PID %lu is not x86\n", pid);
+        CloseHandle(hProc);
+        return FALSE;
+    }
+
+    // Wait for the target to finish loading kernel32 (critical for CREATE_SUSPENDED targets)
+    if (!WaitForModuleLoaded(hProc, L"kernel32.dll", 10000))
+    {
+        fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
         CloseHandle(hProc);
         return FALSE;
     }
