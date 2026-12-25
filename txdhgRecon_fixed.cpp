@@ -50,7 +50,7 @@ int __cdecl memcmp(const void* s1, const void* s2, size_t n)
     return 0;
 }
 
-char* __cdecl strstr(const char* haystack, const char* needle)
+char* __cdecl txdhg_strstr(const char* haystack, const char* needle)
 {
     if (!haystack || !needle) return NULL;
     if (!*needle) return (char*)haystack;
@@ -64,7 +64,7 @@ char* __cdecl strstr(const char* haystack, const char* needle)
     return NULL;
 }
 
-wchar_t* __cdecl wcsrchr(const wchar_t* s, wchar_t c)
+wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 {
     const wchar_t* last = NULL;
     while (*s) {
@@ -757,7 +757,7 @@ static DWORD DetermineHookGroups(void)
     // 3. Process-name gating: only hook if this is a known target
     wchar_t exeName[MAX_PATH] = { 0 };
     GetModuleFileNameW(NULL, exeName, MAX_PATH);
-    const wchar_t* slash = wcsrchr(exeName, L'\\');
+    const wchar_t* slash = txdhg_wcsrchr(exeName, L'\\');
     const wchar_t* baseName = slash ? slash + 1 : exeName;
 
     BOOL isTarget = FALSE;
@@ -1821,7 +1821,7 @@ static char* DetectHardwareIdSpoof(void* context, int reserved, DWORD* input, DW
 
     for (int i = 0; nvme_markers[i]; i++)
     {
-        if (strstr(data_buf, nvme_markers[i]) != NULL)
+        if (txdhg_strstr(data_buf, nvme_markers[i]) != NULL)
         {
             // VM detected — set spoof flag
             break;

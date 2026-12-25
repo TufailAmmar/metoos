@@ -1,6 +1,26 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
+
+// ============================================================
+// Minimal CRT replacements (same as txdhgRecon_fixed.cpp)
+// ============================================================
+
+void* __cdecl memcpy(void* dst, const void* src, size_t n)
+{
+    unsigned char* d = (unsigned char*)dst;
+    const unsigned char* s = (const unsigned char*)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+void* __cdecl memset(void* dst, int c, size_t n)
+{
+    unsigned char* d = (unsigned char*)dst;
+    unsigned char b = (unsigned char)c;
+    while (n--) *d++ = b;
+    return dst;
+}
 #include <stdlib.h>
 #include <string.h>
 
