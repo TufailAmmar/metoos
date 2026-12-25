@@ -27,20 +27,20 @@ jobs:
       - name: Build txdhgRecon.dll
         shell: cmd
         run: |
-          cl /D_M_IX86 /DLL txdhgRecon_fixed.cpp CpuidTrap.cpp ^
-            /link /OUT:txdhgRecon.dll iphlpapi.lib ole32.lib oleaut32.lib uuid.lib
+          cl /D_M_IX86 /DLL /D_CRT_SECURE_NO_WARNINGS txdhgRecon_fixed.cpp CpuidTrap.cpp ^
+            /link /OUT:txdhgRecon.dll iphlpapi.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib user32.lib shell32.lib
           dir txdhgRecon.dll
 
       - name: Build IdigsRecon.exe
         shell: cmd
         run: |
-          cl /D_M_IX86 IdigsRecon_Advanced.cpp /link /OUT:IdigsRecon.exe
+          cl /D_M_IX86 /D_CRT_SECURE_NO_WARNINGS IdigsRecon_Advanced.cpp /link /OUT:IdigsRecon.exe advapi32.lib
           dir IdigsRecon.exe
 
       - name: Build Writer.exe
         shell: cmd
         run: |
-          cl Writer.cpp /link /OUT:Writer.exe
+          cl /D_M_IX86 /D_CRT_SECURE_NO_WARNINGS Writer.cpp /link /OUT:Writer.exe
           dir Writer.exe
 
       - name: Upload build artifacts
