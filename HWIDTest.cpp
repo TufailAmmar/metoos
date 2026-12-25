@@ -74,54 +74,60 @@ static void TestComputerName(void)
 }
 
 // ============================================================
-// 3. MAC Addresses (GetAdaptersAddresses)
+// 3. Computer Name (GetComputerNameExW)
+// ============================================================
+
+static void TestComputerName(void)
+{
+    WCHAR name[MAX_PATH] = {0};
+    DWORD size = MAX_PATH;
+
+    BOOL ok = GetComputerNameExW(ComputerNamePhysicalDnsHostname, name, &size);
+    printf("[ComputerName] GetComputerNameExW(PhysicalDnsHostname)\n");
+    printf("  ok=%d  Name=", ok);
+    PrintWStr(name, size);
+    printf("\n");
+
+    ok = GetComputerNameExW(ComputerNameNetBIOS, name, &size);
+    printf("  NetBIOS: ok=%d  Name=", ok);
+    PrintWStr(name, size);
+    printf("\n");
+}
+
+// ============================================================
+// 3b. MAC Addresses (GetAdaptersInfo — older API, no _WIN32_WINNT gate)
 // ============================================================
 
 static void TestMacAddresses(void)
 {
-    ULONG outBufLen = 15000;
-    PIP_ADAPTER_ADDRESSES addrs = (PIP_ADAPTER_ADDRESSES)malloc(outBufLen);
-    if (!addrs) { printf("[MAC] malloc failed\n"); return; }
+    PIP_ADAPTER_INFO addrs = NULL;
+    ULONG outBufLen = 0;
 
-    DWORD ret = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, addrs, &outBufLen);
+    DWORD ret = GetAdaptersInfo(addrs, &outBufLen);
     if (ret == ERROR_BUFFER_OVERFLOW)
     {
-        free(addrs);
-        addrs = (PIP_ADAPTER_ADDRESSES)malloc(outBufLen);
-        if (!addrs) { printf("[MAC] malloc2 failed\n"); return; }
-        ret = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, addrs, &outBufLen);
+        addrs = (PIP_ADAPTER_INFO)malloc(outBufLen);
+        if (!addrs) { printf("[MAC] malloc failed\n"); return; }
+        ret = GetAdaptersInfo(addrs, &outBufLen);
     }
 
-    printf("[MAC] GetAdaptersAddresses\n");
+    printf("[MAC] GetAdaptersInfo\n");
     printf("  ret=%lu\n", ret);
 
-    for (PIP_ADAPTER_ADDRESSES cur = addrs; cur; cur = cur->Next)
+    if (ret == ERROR_SUCCESS && addrs)
     {
-        printf("  Adapter: %ls\n", cur->FriendlyName ? cur->FriendlyName : L"(none)");
-        printf("    Description: %ls\n", cur->Description ? cur->Description : L"(none)");
-
-        for (PIP_ADAPTER_UNICAST_ADDRESS ua = cur->FirstUnicastAddress; ua; ua = ua->Next)
+        for (PIP_ADAPTER_INFO cur = addrs; cur; cur = cur->Next)
         {
-            if (ua->Address.lpSockaddr->sa_family == AF_INET)
-            {
-                struct sockaddr_in* sin = (struct sockaddr_in*)ua->Address.lpSockaddr;
-                char ip[INET_ADDRSTRLEN];
-                inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
-                printf("    IPv4: %s\n", ip);
-            }
-        }
-
-        if (cur->PhysicalAddressLength > 0)
-        {
+            printf("  Adapter: %s\n", cur->Description);
+            printf("    IP: %s\n", cur->IpAddressList.IpAddress.String);
             printf("    MAC: ");
-            for (DWORD i = 0; i < cur->PhysicalAddressLength; i++)
-                printf("%02X%s", cur->PhysicalAddress[i],
-                       i < cur->PhysicalAddressLength - 1 ? ":" : "");
+            for (UINT i = 0; i < cur->AddressLength; i++)
+                printf("%02X%s", cur->Address[i],
+                       i < cur->AddressLength - 1 ? ":" : "");
             printf("\n");
         }
+        free(addrs);
     }
-
-    free(addrs);
 }
 
 // ============================================================
