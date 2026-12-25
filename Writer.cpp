@@ -21,7 +21,22 @@
 
 // Common combinations
 #define HOOK_LOW_DETECTION      (HOOK_VOLUME | HOOK_HOSTNAME | HOOK_MAC)   // 0x07
-#define HOOK_ALL_EXCEPT_CPUID   (HOOK_ALL & ~HOOK_CPUID)                   // 0xEF0F... effectively all except bit 0x100
+#define HOOK_ALL_EXCEPT_CPUID   (HOOK_ALL & ~HOOK_CPUID)                   // all except bit 0x100
+
+// Simple hex string -> DWORD parser (replaces wcstoul to avoid CRT dependency)
+static DWORD ParseHexDwordW(const wchar_t* s)
+{
+    DWORD val = 0;
+    for (; *s; s++)
+    {
+        WCHAR c = *s;
+        if (c >= L'0' && c <= L'9') val = (val << 4) | (DWORD)(c - L'0');
+        else if (c >= L'A' && c <= L'F') val = (val << 4) | (DWORD)(c - L'A' + 10);
+        else if (c >= L'a' && c <= L'f') val = (val << 4) | (DWORD)(c - L'a' + 10);
+        else break;
+    }
+    return val;
+}
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -66,7 +81,7 @@ int wmain(int argc, wchar_t* argv[])
     DWORD hookGroups = HOOK_LOW_DETECTION; // default 0x07
 
     if (argc >= 4)
-        hookGroups = wcstoul(argv[3], NULL, 16);
+        hookGroups = ParseHexDwordW(argv[3]);
 
     const wchar_t* injectFlag = L""; // default: no flag = CreateRemoteThread
     if (argc >= 5)

@@ -357,7 +357,7 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    SIZE_T dll_len = (wcslen(dll_path) + 1) * sizeof(WCHAR);
+    SIZE_T dll_len = (lstrlenW(dll_path) + 1) * sizeof(WCHAR);
     LPVOID pRemote = VirtualAllocEx(hProc, NULL, dll_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!pRemote) { CloseHandle(hProc); return FALSE; }
 
@@ -434,7 +434,7 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
         (PNtCreateThreadEx)GetProcAddress(hNtdll, "NtCreateThreadEx");
     if (!NtCreateThreadEx) { CloseHandle(hProc); return FALSE; }
 
-    SIZE_T dll_len = (wcslen(dll_path) + 1) * sizeof(WCHAR);
+    SIZE_T dll_len = (lstrlenW(dll_path) + 1) * sizeof(WCHAR);
     LPVOID pRemote = VirtualAllocEx(hProc, NULL, dll_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!pRemote) { CloseHandle(hProc); return FALSE; }
 
@@ -528,7 +528,7 @@ static BOOL InjectDllAPC(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    SIZE_T dll_len = (wcslen(dll_path) + 1) * sizeof(WCHAR);
+    SIZE_T dll_len = (lstrlenW(dll_path) + 1) * sizeof(WCHAR);
     LPVOID pRemote = VirtualAllocEx(hProc, NULL, dll_len,
                                     MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!pRemote)
@@ -904,7 +904,7 @@ static BOOL InjectSuspendedProcessOEP(HANDLE hProc, HANDLE hThread, DWORD pid,
 
     DWORD originalEip = ctx.Eip;
 
-    SIZE_T dll_len = (wcslen(dll_path) + 1) * sizeof(WCHAR);
+    SIZE_T dll_len = (lstrlenW(dll_path) + 1) * sizeof(WCHAR);
     SIZE_T alloc_size = dll_len + TOTAL_EXTRA;
     LPVOID pRemote = VirtualAllocEx(hProc, NULL, alloc_size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     if (!pRemote) return FALSE;
@@ -1004,7 +1004,7 @@ static BOOL EarlyInjectAndResumeW(LPCWSTR target_exe, LPCWSTR dll_path, BOOL use
     PROCESS_INFORMATION pi = {0};
 
     WCHAR cmdline[MAX_PATH * 2] = {0};
-    _snwprintf_s(cmdline, _countof(cmdline), _TRUNCATE, L"\"%s\"", target_exe);
+    wsprintfW(cmdline, L"\"%s\"", target_exe);
 
     if (!CreateProcessW(target_exe, cmdline, NULL, NULL, FALSE,
                         CREATE_SUSPENDED, NULL, NULL, &si, &pi))

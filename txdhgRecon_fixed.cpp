@@ -118,7 +118,7 @@ static PROC GetIATEntryAddress(HMODULE hModule, LPCSTR targetModuleName, LPCSTR 
     for (; importDesc->Name; importDesc++)
     {
         LPCSTR modName = (LPCSTR)((BYTE*)hModule + importDesc->Name);
-        if (_stricmp(modName, targetModuleName) != 0)
+        if (lstrcmpiA(modName, targetModuleName) != 0)
             continue;
 
         PIMAGE_THUNK_DATA32 origThunk = (PIMAGE_THUNK_DATA32)((BYTE*)hModule + importDesc->OriginalFirstThunk);
@@ -138,7 +138,7 @@ static PROC GetIATEntryAddress(HMODULE hModule, LPCSTR targetModuleName, LPCSTR 
             PIMAGE_IMPORT_BY_NAME importByName =
                 (PIMAGE_IMPORT_BY_NAME)((BYTE*)hModule + origThunk[i].u1.AddressOfData);
 
-            if (_stricmp((const char*)importByName->Name, targetFuncName) == 0)
+            if (lstrcmpiA((const char*)importByName->Name, targetFuncName) == 0)
             {
                 // Return the slot in FirstThunk (the IAT entry to patch)
                 return (PROC)&firstThunk[i];
@@ -157,7 +157,6 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         return FALSE;
 
     EnterCriticalSection(&g_iatHookCriticalSection);
-    __try
     {
         PROC pIATSlot = (PROC)GetIATEntryAddress(hModule, targetModule, targetFunc);
         if (!pIATSlot)
@@ -199,17 +198,13 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         LeaveCriticalSection(&g_iatHookCriticalSection);
         return TRUE;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        LeaveCriticalSection(&g_iatHookCriticalSection);
-        return FALSE;
-    }
+    LeaveCriticalSection(&g_iatHookCriticalSection);
+    return FALSE;
 }
 
 static void UnhookIATFunction(PROC pHook)
 {
     EnterCriticalSection(&g_iatHookCriticalSection);
-    __try
     {
         PIAT_HOOK_ENTRY prev = NULL;
         PIAT_HOOK_ENTRY curr = g_iatHookList;
@@ -246,16 +241,12 @@ static void UnhookIATFunction(PROC pHook)
             curr = curr->next;
         }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
     LeaveCriticalSection(&g_iatHookCriticalSection);
 }
 
 static void UnhookAllIAT(void)
 {
     EnterCriticalSection(&g_iatHookCriticalSection);
-    __try
     {
         PIAT_HOOK_ENTRY curr = g_iatHookList;
         while (curr)
@@ -275,9 +266,6 @@ static void UnhookAllIAT(void)
             curr = next;
         }
         g_iatHookList = NULL;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
     }
     LeaveCriticalSection(&g_iatHookCriticalSection);
 }
@@ -621,7 +609,7 @@ static void __stdcall InitializeRuntime(void)
 static BOOL IsModuleNameMatch(const wchar_t* module_name, const wchar_t* target)
 {
     if (!module_name || !target) return FALSE;
-    return (_wcsicmp(module_name, target) == 0);
+    return (lstrcmpiW(module_name, target) == 0);
 }
 
 // Target process name list
@@ -647,6 +635,40 @@ static const wchar_t* g_target_list[] =
 //   2. Shared-memory config flag (first DWORD of SHARED_MAP_NAME)
 //   3. Process-name gating — if not in g_target_list, hook nothing
 // ============================================================
+
+// Simple hex char -> nibble converter (replaces wcstoul for hex parsing)
+static BYTE HexCharToNibble(WCHAR c)
+{
+    if (c >= L'0' && c <= L'9') return (BYTE)(c - L'0');
+    if (c >= L'A' && c <= L'F') return (BYTE)(c - L'A' + 10);
+    if (c >= L'a' && c <= L'f') return (BYTE)(c - L'a' + 10);
+    return 0;
+}
+
+// Parse a null-terminated hex string (e.g. L"0x07" or L"7") into a DWORD.
+// Replaces wcstoul(buf, NULL, 16) to avoid CRT dependency.
+static DWORD ParseHexDword(LPCWSTR buf)
+{
+    DWORD val = 0;
+    BOOL started = FALSE;
+    for (int i = 0; buf && buf[i]; i++)
+    {
+        WCHAR c = buf[i];
+        if (c == L'0' && !started && buf[i + 1] == L'x') { i++; continue; } // skip 0x prefix
+        BYTE nib = HexCharToNibble(c);
+        if (nib == 0 && c != L'0') continue; // skip non-hex
+        val = (val << 4) | nib;
+        started = TRUE;
+    }
+    return started ? val : 0;
+}
+
+// Parse two hex chars (e.g. L"0A") into a byte.
+static BYTE ParseHexByte(LPCWSTR hex)
+{
+    return (BYTE)((HexCharToNibble(hex[0]) << 4) | HexCharToNibble(hex[1]));
+}
+
 static DWORD DetermineHookGroups(void)
 {
     DWORD groups = HOOK_ALL;
@@ -656,7 +678,7 @@ static DWORD DetermineHookGroups(void)
     DWORD envLen = GetEnvironmentVariableW(L"IDIGS_HOOK_GROUPS", envBuf, 64);
     if (envLen > 0 && envLen < 64)
     {
-        groups = wcstoul(envBuf, NULL, 16);
+        groups = ParseHexDword(envBuf);
         return groups;
     }
 
@@ -684,7 +706,7 @@ static DWORD DetermineHookGroups(void)
     BOOL isTarget = FALSE;
     for (int i = 0; g_target_list[i]; i++)
     {
-        if (_wcsicmp(baseName, g_target_list[i]) == 0)
+        if (lstrcmpiW(baseName, g_target_list[i]) == 0)
         {
             isTarget = TRUE;
             break;
@@ -703,44 +725,39 @@ static DWORD DetermineHookGroups(void)
 
 static BOOL WalkPEBForTarget(void)
 {
-    __try
+    Ptxdhg_PEB peb = GET_PEB();
+    if (!peb || !peb->Ldr)
+        return FALSE;
+
+    Ptxdhg_PEB_LDR_DATA ldr = peb->Ldr;
+    PLIST_ENTRY head = &ldr->InLoadOrderModuleList;
+    PLIST_ENTRY flink = head->Flink;
+
+    while (flink && flink != head)
     {
-        Ptxdhg_PEB peb = GET_PEB();
-        if (!peb || !peb->Ldr)
-            return FALSE;
+        Ptxdhg_LDR_DATA_TABLE_ENTRY entry = (Ptxdhg_LDR_DATA_TABLE_ENTRY)flink;
+        if (!entry)
+            break;
+        flink = entry->InLoadOrderLinks.Flink;
 
-        Ptxdhg_PEB_LDR_DATA ldr = peb->Ldr;
-        PLIST_ENTRY head = &ldr->InLoadOrderModuleList;
-        PLIST_ENTRY flink = head->Flink;
-
-        while (flink != head)
+        if (entry->BaseDllName.Buffer && entry->BaseDllName.Length > 0)
         {
-            Ptxdhg_LDR_DATA_TABLE_ENTRY entry = (Ptxdhg_LDR_DATA_TABLE_ENTRY)flink;
-            flink = entry->InLoadOrderLinks.Flink;
+            wchar_t name[MAX_TARGET_NAME_LEN] = { 0 };
+            size_t copy_len = entry->BaseDllName.Length / sizeof(wchar_t);
+            if (copy_len >= MAX_TARGET_NAME_LEN)
+                copy_len = MAX_TARGET_NAME_LEN - 1;
+            memcpy(name, entry->BaseDllName.Buffer, copy_len * sizeof(wchar_t));
 
-            if (entry->BaseDllName.Buffer && entry->BaseDllName.Length > 0)
+            for (int i = 0; g_target_list[i]; i++)
             {
-                wchar_t name[MAX_TARGET_NAME_LEN] = { 0 };
-                size_t copy_len = entry->BaseDllName.Length / sizeof(wchar_t);
-                if (copy_len >= MAX_TARGET_NAME_LEN)
-                    copy_len = MAX_TARGET_NAME_LEN - 1;
-                memcpy(name, entry->BaseDllName.Buffer, copy_len * sizeof(wchar_t));
-
-                for (int i = 0; g_target_list[i]; i++)
+                if (IsModuleNameMatch(name, g_target_list[i]))
                 {
-                    if (IsModuleNameMatch(name, g_target_list[i]))
-                    {
-                        break;
-                    }
+                    break;
                 }
             }
         }
-        return TRUE;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return FALSE;
-    }
+    return TRUE;
 }
 
 // ============================================================
@@ -820,14 +837,14 @@ HWID_API BOOL __cdecl GetHwidSharedName(DWORD index, LPWSTR outName, DWORD outNa
         return FALSE;
     }
 
-    size_t len = wcslen(g_hwidSharedNames[index]);
+    size_t len = lstrlenW(g_hwidSharedNames[index]);
     if (len + 1 > outNameSize)
     {
         SetLastError(ERROR_INSUFFICIENT_BUFFER);
         return FALSE;
     }
 
-    wcscpy_s(outName, outNameSize, g_hwidSharedNames[index]);
+    lstrcpyW(outName, g_hwidSharedNames[index]);
     return TRUE;
 }
 
@@ -899,7 +916,7 @@ static BOOL WINAPI HookedGetComputerNameExW(
     if (!source)
         source = g_cachedHwid.Host_Name_1;
 
-    size_t sourceLen = wcslen(source);
+    size_t sourceLen = lstrlenW(source);
     if (!lpBuffer)
     {
         *lpnSize = (DWORD)(sourceLen + 1);
@@ -913,7 +930,7 @@ static BOOL WINAPI HookedGetComputerNameExW(
         return FALSE;
     }
 
-    wcscpy_s(lpBuffer, *lpnSize, source);
+    lstrcpyW(lpBuffer, source);
     *lpnSize = (DWORD)sourceLen;
     return TRUE;
 }
@@ -966,7 +983,7 @@ static BOOL WINAPI HookedGetComputerNameExA(
         return FALSE;
     }
 
-    strcpy_s(lpBuffer, *lpnSize, ansiBuf);
+    lstrcpyA(lpBuffer, ansiBuf);
     *lpnSize = (DWORD)sourceLen;
     return TRUE;
 }
@@ -993,7 +1010,7 @@ static ULONG WINAPI HookedGetAdaptersAddresses(
 
     // Build a single fake adapter entry with the cached MAC
     ULONG ret = ERROR_SUCCESS;
-    __try
+    if (pAdapter && pOutBufLen && *pOutBufLen > 0)
     {
         RtlZeroMemory(pAdapter, *pOutBufLen);
         pAdapter->Length = sizeof(MY_IP_ADAPTER_ADDR);
@@ -1003,17 +1020,20 @@ static ULONG WINAPI HookedGetAdaptersAddresses(
         // Parse MAC from cached string (format: 00:1A:2B:3C:4D:5E)
         UCHAR mac[8] = { 0 };
         const WCHAR* macStr = g_cachedHwid.MAC_Address;
-        for (int i = 0; i < 6 && macStr[i * 3]; i++)
+        if (macStr)
         {
-            WCHAR hex[3] = { macStr[i * 3], macStr[i * 3 + 1], 0 };
-            mac[i] = (UCHAR)wcstoul(hex, NULL, 16);
+            for (int i = 0; i < 6 && macStr[i * 3]; i++)
+            {
+                WCHAR hex[3] = { macStr[i * 3], macStr[i * 3 + 1], 0 };
+                mac[i] = (UCHAR)ParseHexByte(hex);
+            }
         }
         pAdapter->PhysicalAddressLength = 6;
         memcpy(pAdapter->PhysicalAddress, mac, 6);
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
+    else
     {
-        ret = ERROR_EXCEPTION_IN_SERVICE;
+        ret = ERROR_INVALID_PARAMETER;
     }
 
     return ret;
@@ -1035,7 +1055,6 @@ static DWORD WINAPI HookedGetAdaptersInfo(
         return ERROR_BUFFER_OVERFLOW;
     }
 
-    __try
     {
         RtlZeroMemory(pAdapterInfo, *pOutBufLen);
         pAdapterInfo->ComboIndex = 1;
@@ -1043,21 +1062,20 @@ static DWORD WINAPI HookedGetAdaptersInfo(
         pAdapterInfo->AddressLength = 6;
 
         const WCHAR* macStr = g_cachedHwid.MAC_Address;
-        for (int i = 0; i < 6 && macStr[i * 3]; i++)
+        if (macStr)
         {
-            WCHAR hex[3] = { macStr[i * 3], macStr[i * 3 + 1], 0 };
-            pAdapterInfo->Address[i] = (BYTE)wcstoul(hex, NULL, 16);
+            for (int i = 0; i < 6 && macStr[i * 3]; i++)
+            {
+                WCHAR hex[3] = { macStr[i * 3], macStr[i * 3 + 1], 0 };
+                pAdapterInfo->Address[i] = (BYTE)ParseHexByte(hex);
+            }
         }
 
         // Copy hostname as adapter name
         wchar_t* desc = g_cachedHwid.Host_Name_1;
-        size_t descLen = wcslen(desc);
-        if (descLen < sizeof(pAdapterInfo->Description) / sizeof(WCHAR))
+        size_t descLen = desc ? lstrlenW(desc) : 0;
+        if (desc && descLen < sizeof(pAdapterInfo->Description) / sizeof(WCHAR))
             memcpy(pAdapterInfo->Description, desc, (descLen + 1) * sizeof(WCHAR));
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return ERROR_EXCEPTION_IN_SERVICE;
     }
 
     return ERROR_SUCCESS;
@@ -1078,7 +1096,6 @@ static BOOL WINAPI HookedDeviceIoControl(
         if (pQuery && pQuery->PropertyId == StorageDeviceProperty &&
             pQuery->QueryType == PropertyStandardQuery)
         {
-            __try
             {
                 RtlZeroMemory(lpOutBuffer, nOutBufferSize);
                 PSTORAGE_DEVICE_DESCRIPTOR pDesc = (PSTORAGE_DEVICE_DESCRIPTOR)lpOutBuffer;
@@ -1087,7 +1104,7 @@ static BOOL WINAPI HookedDeviceIoControl(
 
                 // Write disk serial into the descriptor's raw buffer area
                 // SerialNumberOffset is relative to the start of the descriptor
-                size_t serialLen = wcslen(g_cachedHwid.Disk_Serial);
+                size_t serialLen = lstrlenW(g_cachedHwid.Disk_Serial);
                 if (serialLen > 0 && nOutBufferSize > sizeof(STORAGE_DEVICE_DESCRIPTOR) + serialLen * 2)
                 {
                     pDesc->SerialNumberOffset = (ULONG)sizeof(STORAGE_DEVICE_DESCRIPTOR);
@@ -1098,10 +1115,6 @@ static BOOL WINAPI HookedDeviceIoControl(
 
                 *lpBytesReturned = sizeof(STORAGE_DEVICE_DESCRIPTOR);
                 return TRUE;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER)
-            {
-                // Fall through to real API
             }
         }
     }
@@ -1129,55 +1142,48 @@ static UINT WINAPI HookedGetSystemFirmwareTable(
                 pFirmwareTableBuffer, BufferSize);
     }
 
-    __try
+    // RSMB = SMBIOS table -> spoof SMBIOS_UUID
+    if (FirmwareTableProvider == FirmwareTableProvider_RSMB)
     {
-        // RSMB = SMBIOS table -> spoof SMBIOS_UUID
-        if (FirmwareTableProvider == FirmwareTableProvider_RSMB)
+        const WCHAR* uuid = g_cachedHwid.SMBIOS_UUID;
+        if (uuid && uuid[0] != L'\0')
         {
-            const WCHAR* uuid = g_cachedHwid.SMBIOS_UUID;
-            if (uuid && uuid[0] != L'\0')
+            size_t uuidBytes = lstrlenW(uuid) * sizeof(WCHAR);
+            if (uuidBytes <= BufferSize)
             {
-                size_t uuidBytes = wcslen(uuid) * sizeof(WCHAR);
-                if (uuidBytes <= BufferSize)
-                {
-                    memcpy(pFirmwareTableBuffer, uuid, uuidBytes);
-                    return (UINT)uuidBytes;
-                }
-                // Buffer too small — report required size
-                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                memcpy(pFirmwareTableBuffer, uuid, uuidBytes);
                 return (UINT)uuidBytes;
             }
-        }
-
-        // ACPI table -> spoof BIOS / Baseboard / System info
-        if (FirmwareTableProvider == FirmwareTableProvider_ACPI)
-        {
-            WCHAR combined[256] = { 0 };
-            int written = _snwprintf_s(combined, _countof(combined), _TRUNCATE,
-                L"BIOS_Vendor:%s|BIOS_Version:%s|Baseboard_Manufacturer:%s|"
-                L"Baseboard_Product:%s|Baseboard_Serial:%s|System_Manufacturer:%s|"
-                L"System_Product:%s|System_Serial:%s",
-                g_cachedHwid.BIOS_Vendor, g_cachedHwid.BIOS_Version,
-                g_cachedHwid.Baseboard_Manufacturer, g_cachedHwid.Baseboard_Product,
-                g_cachedHwid.Baseboard_Serial, g_cachedHwid.System_Manufacturer,
-                g_cachedHwid.System_Product, g_cachedHwid.System_Serial);
-
-            if (written > 0)
-            {
-                size_t combinedBytes = (size_t)written * sizeof(WCHAR);
-                if (combinedBytes <= BufferSize)
-                {
-                    memcpy(pFirmwareTableBuffer, combined, combinedBytes);
-                    return (UINT)combinedBytes;
-                }
-                SetLastError(ERROR_INSUFFICIENT_BUFFER);
-                return (UINT)combinedBytes;
-            }
+            // Buffer too small — report required size
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return (UINT)uuidBytes;
         }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
+
+    // ACPI table -> spoof BIOS / Baseboard / System info
+    if (FirmwareTableProvider == FirmwareTableProvider_ACPI)
     {
-        // fall through to real API
+        WCHAR combined[256] = { 0 };
+        int written = wsprintfW(combined,
+            L"BIOS_Vendor:%s|BIOS_Version:%s|Baseboard_Manufacturer:%s|"
+            L"Baseboard_Product:%s|Baseboard_Serial:%s|System_Manufacturer:%s|"
+            L"System_Product:%s|System_Serial:%s",
+            g_cachedHwid.BIOS_Vendor, g_cachedHwid.BIOS_Version,
+            g_cachedHwid.Baseboard_Manufacturer, g_cachedHwid.Baseboard_Product,
+            g_cachedHwid.Baseboard_Serial, g_cachedHwid.System_Manufacturer,
+            g_cachedHwid.System_Product, g_cachedHwid.System_Serial);
+
+        if (written > 0)
+        {
+            size_t combinedBytes = (size_t)written * sizeof(WCHAR);
+            if (combinedBytes <= BufferSize)
+            {
+                memcpy(pFirmwareTableBuffer, combined, combinedBytes);
+                return (UINT)combinedBytes;
+            }
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return (UINT)combinedBytes;
+        }
     }
 
     return g_realGetSystemFirmwareTable ?
@@ -1286,7 +1292,6 @@ static LONG WINAPI HookedRegQueryValueExW(
     if (!IsHwidRegistryKey(hKey, lpValueName))
         return result;
 
-    __try
     {
         const WCHAR* spoofValue = NULL;
 
@@ -1317,7 +1322,7 @@ static LONG WINAPI HookedRegQueryValueExW(
 
         if (spoofValue && spoofValue[0] != L'\0')
         {
-            size_t valueBytes = wcslen(spoofValue) * sizeof(WCHAR);
+            size_t valueBytes = lstrlenW(spoofValue) * sizeof(WCHAR);
             if (lpData && *lpcbData >= (DWORD)(valueBytes + sizeof(WCHAR)))
             {
                 memcpy(lpData, spoofValue, valueBytes + sizeof(WCHAR));
@@ -1333,10 +1338,6 @@ static LONG WINAPI HookedRegQueryValueExW(
                 return ERROR_SUCCESS;
             }
         }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        // Fall through to real result
     }
 
     return result;
@@ -1530,11 +1531,11 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
     wchar_t evt_local[MAX_PATH];
     wchar_t evt_rpc[MAX_PATH];
 
-    _snwprintf_s(evt_global, _countof(evt_global), _TRUNCATE,
+    wsprintfW(evt_global,
                  L"Global\\MS_EVT_SYNC_%08lx", current_pid ^ XOR_KEY);
-    _snwprintf_s(evt_local,  _countof(evt_local),  _TRUNCATE,
+    wsprintfW(evt_local,
                  L"Local\\MS_EVT_SYNC_%08lx",  current_pid ^ XOR_KEY);
-    _snwprintf_s(evt_rpc,    _countof(evt_rpc),    _TRUNCATE,
+    wsprintfW(evt_rpc,
                  L"Local\\MS_RPC_SSP_%08lx",   current_pid);
 
     g_globalSyncEvent = CreateEventW(NULL, TRUE, FALSE, evt_global);
@@ -1753,39 +1754,31 @@ static char* DetectHardwareIdSpoof(void* context, int reserved, DWORD* input, DW
 {
     EnterCriticalSection(&g_hwidCriticalSection);
 
-    __try
+    if (g_hardwareIdFallback != 0)
     {
-        if (g_hardwareIdFallback != 0)
-        {
-            // Fallback handler placeholder
-        }
-
-        static char data_buf[256] = { 0 };
-        const char* nvme_markers[] = { "NVMe", "nvme", NULL };
-
-        for (int i = 0; nvme_markers[i]; i++)
-        {
-            if (strstr(data_buf, nvme_markers[i]) != NULL)
-            {
-                // VM detected — set spoof flag
-                break;
-            }
-        }
-
-        if (a5 != HWID_CHECK_VALUE)
-        {
-            LeaveCriticalSection(&g_hwidCriticalSection);
-            return (char*)context;
-        }
-
-        LeaveCriticalSection(&g_hwidCriticalSection);
-        return (char*)context;
+        // Fallback handler placeholder
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
+
+    static char data_buf[256] = { 0 };
+    const char* nvme_markers[] = { "NVMe", "nvme", NULL };
+
+    for (int i = 0; nvme_markers[i]; i++)
+    {
+        if (strstr(data_buf, nvme_markers[i]) != NULL)
+        {
+            // VM detected — set spoof flag
+            break;
+        }
+    }
+
+    if (a5 != HWID_CHECK_VALUE)
     {
         LeaveCriticalSection(&g_hwidCriticalSection);
         return (char*)context;
     }
+
+    LeaveCriticalSection(&g_hwidCriticalSection);
+    return (char*)context;
 }
 
 // ============================================================

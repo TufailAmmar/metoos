@@ -10,7 +10,6 @@
 #include <windows.h>
 #include <winternl.h>
 #include <tlhelp32.h>
-#include <stdlib.h>
 
 #if !defined(_M_IX86)
 #error "CpuidTrap.cpp is x86-only"
@@ -52,7 +51,20 @@ static DWORD ParseHwidHex(const WCHAR* szHex)
 {
     if (!szHex || !szHex[0])
         return 0;
-    return (DWORD)wcstoul(szHex, NULL, 16);
+    DWORD val = 0;
+    for (int i = 0; szHex[i]; i++)
+    {
+        WCHAR c = szHex[i];
+        if (c >= L'0' && c <= L'9')
+            val = (val << 4) | (DWORD)(c - L'0');
+        else if (c >= L'A' && c <= L'F')
+            val = (val << 4) | (DWORD)(c - L'A' + 10);
+        else if (c >= L'a' && c <= L'f')
+            val = (val << 4) | (DWORD)(c - L'a' + 10);
+        else
+            break;
+    }
+    return val;
 }
 
 // Copy up to n WCHARs from source into a byte buffer as raw bytes (little-endian WCHARs).
@@ -116,13 +128,9 @@ static LONG WINAPI CpuidVectoredHandler(PEXCEPTION_POINTERS pExceptionInfo)
 
     // Basic read safety: if the address looks invalid, don't dereference.
     BOOL isCpuid = FALSE;
-    __try
+    if (pEip && !IsBadReadPtr(pEip, 2))
     {
         isCpuid = (pEip[0] == CPUID_OPCODE1 && pEip[1] == CPUID_OPCODE2);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        isCpuid = FALSE;
     }
 
     if (isCpuid)
