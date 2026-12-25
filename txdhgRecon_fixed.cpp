@@ -350,9 +350,19 @@ typedef BOOL (WINAPI *GetComputerNameExA_t)(
     COMPUTER_NAME_FORMAT NameType, LPSTR lpBuffer, LPDWORD lpnSize);
 static GetComputerNameExA_t g_realGetComputerNameExA = NULL;
 
+// Local minimal adapter struct matching the fields we actually touch from
+// IP_ADAPTER_ADDRESSES (avoids dependency on SDK type availability).
+typedef struct _MY_IP_ADAPTER_ADDR {
+    ULONG Length;
+    DWORD IfIndex;
+    DWORD OperStatus;
+    ULONG PhysicalAddressLength;
+    UCHAR PhysicalAddress[8];
+} MY_IP_ADAPTER_ADDR, *PMY_IP_ADAPTER_ADDR;
+
 typedef ULONG (WINAPI *GetAdaptersAddresses_t)(
     ULONG Family, ULONG Flags, PVOID Reserved,
-    PIP_ADAPTER_ADDRESSES pAdapterAddresses, PULONG pOutBufLen);
+    PVOID pAdapterAddresses, PULONG pOutBufLen);
 static GetAdaptersAddresses_t g_realGetAdaptersAddresses = NULL;
 
 typedef DWORD (WINAPI *GetAdaptersInfo_t)(
@@ -963,7 +973,7 @@ static BOOL WINAPI HookedGetComputerNameExA(
 
 static ULONG WINAPI HookedGetAdaptersAddresses(
     ULONG Family, ULONG Flags, PVOID Reserved,
-    PIP_ADAPTER_ADDRESSES pAdapterAddresses, PULONG pOutBufLen)
+    PVOID pAdapterAddresses, PULONG pOutBufLen)
 {
     if (!g_hwidCached || !pOutBufLen)
     {
@@ -975,18 +985,20 @@ static ULONG WINAPI HookedGetAdaptersAddresses(
     // If caller just wants size, return a small buffer requirement
     if (!pAdapterAddresses)
     {
-        *pOutBufLen = sizeof(IP_ADAPTER_ADDRESSES);
+        *pOutBufLen = sizeof(MY_IP_ADAPTER_ADDR);
         return ERROR_BUFFER_OVERFLOW;
     }
+
+    PMY_IP_ADAPTER_ADDR pAdapter = (PMY_IP_ADAPTER_ADDR)pAdapterAddresses;
 
     // Build a single fake adapter entry with the cached MAC
     ULONG ret = ERROR_SUCCESS;
     __try
     {
-        RtlZeroMemory(pAdapterAddresses, *pOutBufLen);
-        pAdapterAddresses->Length = sizeof(IP_ADAPTER_ADDRESSES);
-        pAdapterAddresses->IfIndex = 1;
-        pAdapterAddresses->OperStatus = 1; // IfOperStatusUp
+        RtlZeroMemory(pAdapter, *pOutBufLen);
+        pAdapter->Length = sizeof(MY_IP_ADAPTER_ADDR);
+        pAdapter->IfIndex = 1;
+        pAdapter->OperStatus = 1; // IfOperStatusUp
 
         // Parse MAC from cached string (format: 00:1A:2B:3C:4D:5E)
         UCHAR mac[8] = { 0 };
@@ -996,8 +1008,8 @@ static ULONG WINAPI HookedGetAdaptersAddresses(
             WCHAR hex[3] = { macStr[i * 3], macStr[i * 3 + 1], 0 };
             mac[i] = (UCHAR)wcstoul(hex, NULL, 16);
         }
-        pAdapterAddresses->PhysicalAddressLength = 6;
-        memcpy(pAdapterAddresses->PhysicalAddress, mac, 6);
+        pAdapter->PhysicalAddressLength = 6;
+        memcpy(pAdapter->PhysicalAddress, mac, 6);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
