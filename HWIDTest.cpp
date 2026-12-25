@@ -6,6 +6,11 @@
 //   HWIDTest.exe                    (reads real HWID, no DLL)
 //   With DLL injected via Writer:   shows spoofed HWID from shared memory
 
+// Required for IP_ADAPTER_ADDRESSES / PIP_ADAPTER_ADDRESSES (Vista+)
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+
 #include <windows.h>
 #include <iphlpapi.h>
 #include <stdio.h>
