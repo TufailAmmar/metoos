@@ -15,6 +15,12 @@
 #error "CpuidTrap.cpp is x86-only"
 #endif
 
+// CRT replacements are defined in txdhgRecon_fixed.cpp (linked together).
+extern "C" {
+    void* __cdecl memcpy(void* dst, const void* src, size_t n);
+    void* __cdecl memset(void* dst, int c, size_t n);
+}
+
 // CPUID instruction opcode: 0F A2
 #define CPUID_OPCODE1 0x0F
 #define CPUID_OPCODE2 0xA2

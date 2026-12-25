@@ -28,7 +28,7 @@ jobs:
         shell: cmd
         run: |
           cl /D_M_IX86 /DLL /D_CRT_SECURE_NO_WARNINGS /MT txdhgRecon_fixed.cpp CpuidTrap.cpp ^
-            /link /OUT:txdhgRecon.dll /ENTRY:DllEntryPoint /SUBSYSTEM:WINDOWS kernel32.lib user32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib iphlpapi.lib libcmt.lib
+            /link /OUT:txdhgRecon.dll /ENTRY:DllEntryPoint /SUBSYSTEM:WINDOWS kernel32.lib user32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib iphlpapi.lib
           dir txdhgRecon.dll
 
       - name: Build IdigsRecon.exe

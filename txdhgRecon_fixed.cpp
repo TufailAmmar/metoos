@@ -18,6 +18,63 @@
 #endif
 
 // ============================================================
+// Minimal CRT replacements — avoids libcmt.lib dependency.
+// Some are called by compiler-generated code (struct zero-init -> memset,
+// IsEqualGUID macro -> memcmp), so they must have the exact CRT names.
+// ============================================================
+
+void* __cdecl memcpy(void* dst, const void* src, size_t n)
+{
+    unsigned char* d = (unsigned char*)dst;
+    const unsigned char* s = (const unsigned char*)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+void* __cdecl memset(void* dst, int c, size_t n)
+{
+    unsigned char* d = (unsigned char*)dst;
+    unsigned char b = (unsigned char)c;
+    while (n--) *d++ = b;
+    return dst;
+}
+
+int __cdecl memcmp(const void* s1, const void* s2, size_t n)
+{
+    const unsigned char* a = (const unsigned char*)s1;
+    const unsigned char* b = (const unsigned char*)s2;
+    while (n--) {
+        if (*a != *b) return (int)(*a - *b);
+        a++; b++;
+    }
+    return 0;
+}
+
+char* __cdecl strstr(const char* haystack, const char* needle)
+{
+    if (!haystack || !needle) return NULL;
+    if (!*needle) return (char*)haystack;
+    while (*haystack) {
+        const char* h = haystack;
+        const char* n = needle;
+        while (*h && *n && *h == *n) { h++; n++; }
+        if (!*n) return (char*)haystack;
+        haystack++;
+    }
+    return NULL;
+}
+
+wchar_t* __cdecl wcsrchr(const wchar_t* s, wchar_t c)
+{
+    const wchar_t* last = NULL;
+    while (*s) {
+        if (*s == c) last = s;
+        s++;
+    }
+    return (wchar_t*)last;
+}
+
+// ============================================================
 // Export macro for host process to call via GetProcAddress
 // ============================================================
 
