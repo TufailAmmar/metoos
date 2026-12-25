@@ -8,6 +8,13 @@
 #include <stdio.h>
 #include <stdarg.h>
 
+// IP_ADAPTER_ADDRESSES_LH is not a standard Windows SDK type;
+// define it as an alias for the real IP_ADAPTER_ADDRESSES.
+#ifndef PIP_ADAPTER_ADDRESSES_LH
+typedef IP_ADAPTER_ADDRESSES IP_ADAPTER_ADDRESSES_LH;
+typedef PIP_ADAPTER_ADDRESSES PIP_ADAPTER_ADDRESSES_LH;
+#endif
+
 #if !defined(_M_IX86)
 #error "This DLL is x86-only. Build targeting Win32 (x86)."
 #endif
@@ -1173,6 +1180,14 @@ static UINT WINAPI HookedGetSystemFirmwareTable(
 // ============================================================
 // HookedGetProcAddress — return hook stubs for dynamic API resolution
 // ============================================================
+
+// Forward declarations — these functions are defined later in this file.
+static LONG WINAPI HookedRegQueryValueExW(HKEY hKey, LPCWSTR lpValueName,
+    LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData);
+static LONG WINAPI HookedRegQueryValueExA(HKEY hKey, LPCSTR lpValueName,
+    LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData);
+static HRESULT WINAPI HookedCoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter,
+    DWORD dwClsContext, REFIID riid, LPVOID* ppv);
 
 static FARPROC WINAPI HookedGetProcAddress(HMODULE hModule, LPCSTR lpProcName)
 {

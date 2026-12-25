@@ -27,25 +27,6 @@
 
 // Forward declarations — the host DLL (txdhgRecon_fixed.cpp) owns the cache.
 struct HWID_SHARED_MEM;
-extern "C" {
-    typedef struct _HWID_SHARED_MEM {
-        WCHAR SMBIOS_UUID[64];
-        WCHAR Baseboard_Serial[64];
-        WCHAR Baseboard_Manufacturer[64];
-        WCHAR Baseboard_Product[64];
-        WCHAR System_Serial[64];
-        WCHAR BIOS_Vendor[64];
-        WCHAR BIOS_Version[64];
-        WCHAR CPU_ID[32];
-        WCHAR CPU_Name[128];
-        WCHAR Disk_Serial[64];
-        WCHAR Volume_Serial[64];
-        WCHAR MAC_Address[32];
-        WCHAR Machine_Guid[64];
-        WCHAR Host_Name_1[128];
-        WCHAR Host_Name_2[128];
-    } HWID_SHARED_MEM, *PHWID_SHARED_MEM;
-}
 
 // Pointers to the cache owned by txdhgRecon_fixed.cpp (set via CpuidTrapSetCache)
 static HWID_SHARED_MEM* g_pCpuidHwidCache = NULL;
@@ -88,24 +69,29 @@ static void CopyWcharBytes(PVOID pDst, size_t dstSize, const WCHAR* pSrc, size_t
 }
 
 // Overwrite EAX/EBX/ECX/EDX with spoofed values from the shared-memory cache.
+// HWID_SHARED_MEM is forward-declared (incomplete type), so we access fields
+// by byte offset matching txdhgRecon_fixed.cpp's struct layout:
+//   CPU_ID    at offset 0x388 (WCHAR[32])
+//   CPU_Name  at offset 0x3C8 (WCHAR[128])
 static void SpoofCpuidRegisters(CONTEXT* ctx)
 {
     if (!ctx || !g_pCpuidHwidCache || !g_pCpuidHwidCached || !*g_pCpuidHwidCached)
         return;
 
-    HWID_SHARED_MEM* h = g_pCpuidHwidCache;
+    BYTE* base = (BYTE*)g_pCpuidHwidCache;
+    WCHAR* cpuId = (WCHAR*)(base + 0x388);
+    WCHAR* cpuName = (WCHAR*)(base + 0x3C8);
 
     // EAX <- CPU_ID (parsed as hex). This is the most commonly checked leaf (e.g. 0x00000001).
-    ctx->Eax = ParseHwidHex(h->CPU_ID);
+    ctx->Eax = ParseHwidHex(cpuId);
 
     // EBX/ECX/EDX <- first 12 characters of CPU_Name split across the three registers
     // (4 chars per register, treated as raw bytes). This covers the start of the brand string.
-    const WCHAR* name = h->CPU_Name;
-    if (name && name[0])
+    if (cpuName && cpuName[0])
     {
-        CopyWcharBytes(&ctx->Ebx, sizeof(ctx->Ebx), name, 4);
-        CopyWcharBytes(&ctx->Ecx, sizeof(ctx->Ecx), name + 4, 4);
-        CopyWcharBytes(&ctx->Edx, sizeof(ctx->Edx), name + 8, 4);
+        CopyWcharBytes(&ctx->Ebx, sizeof(ctx->Ebx), cpuName, 4);
+        CopyWcharBytes(&ctx->Ecx, sizeof(ctx->Ecx), cpuName + 4, 4);
+        CopyWcharBytes(&ctx->Edx, sizeof(ctx->Edx), cpuName + 8, 4);
     }
 }
 
