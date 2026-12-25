@@ -8,13 +8,6 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-// IP_ADAPTER_ADDRESSES_LH is not a standard Windows SDK type;
-// define it as an alias for the real IP_ADAPTER_ADDRESSES.
-#ifndef PIP_ADAPTER_ADDRESSES_LH
-typedef IP_ADAPTER_ADDRESSES IP_ADAPTER_ADDRESSES_LH;
-typedef PIP_ADAPTER_ADDRESSES PIP_ADAPTER_ADDRESSES_LH;
-#endif
-
 #if !defined(_M_IX86)
 #error "This DLL is x86-only. Build targeting Win32 (x86)."
 #endif
@@ -354,7 +347,7 @@ static GetComputerNameExA_t g_realGetComputerNameExA = NULL;
 
 typedef ULONG (WINAPI *GetAdaptersAddresses_t)(
     ULONG Family, ULONG Flags, PVOID Reserved,
-    PIP_ADAPTER_ADDRESSES_LH pAdapterAddresses, PULONG pOutBufLen);
+    PIP_ADAPTER_ADDRESSES pAdapterAddresses, PULONG pOutBufLen);
 static GetAdaptersAddresses_t g_realGetAdaptersAddresses = NULL;
 
 typedef DWORD (WINAPI *GetAdaptersInfo_t)(
@@ -965,7 +958,7 @@ static BOOL WINAPI HookedGetComputerNameExA(
 
 static ULONG WINAPI HookedGetAdaptersAddresses(
     ULONG Family, ULONG Flags, PVOID Reserved,
-    PIP_ADAPTER_ADDRESSES_LH pAdapterAddresses, PULONG pOutBufLen)
+    PIP_ADAPTER_ADDRESSES pAdapterAddresses, PULONG pOutBufLen)
 {
     if (!g_hwidCached || !pOutBufLen)
     {
@@ -977,7 +970,7 @@ static ULONG WINAPI HookedGetAdaptersAddresses(
     // If caller just wants size, return a small buffer requirement
     if (!pAdapterAddresses)
     {
-        *pOutBufLen = sizeof(IP_ADAPTER_ADDRESSES_LH);
+        *pOutBufLen = sizeof(IP_ADAPTER_ADDRESSES);
         return ERROR_BUFFER_OVERFLOW;
     }
 
@@ -986,7 +979,7 @@ static ULONG WINAPI HookedGetAdaptersAddresses(
     __try
     {
         RtlZeroMemory(pAdapterAddresses, *pOutBufLen);
-        pAdapterAddresses->Length = sizeof(IP_ADAPTER_ADDRESSES_LH);
+        pAdapterAddresses->Length = sizeof(IP_ADAPTER_ADDRESSES);
         pAdapterAddresses->IfIndex = 1;
         pAdapterAddresses->OperStatus = 1; // IfOperStatusUp
 
