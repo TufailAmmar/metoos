@@ -34,7 +34,7 @@ jobs:
       - name: Build IdigsRecon.exe
         shell: cmd
         run: |
-          cl /D_M_IX86 /D_CRT_SECURE_NO_WARNINGS /MT IdigsRecon_Advanced.cpp /link /OUT:IdigsRecon.exe kernel32.lib user32.lib shell32.lib advapi32.lib libcmt.lib
+          cl /D_M_IX86 /D_CRT_SECURE_NO_WARNINGS /MT IdigsRecon_Advanced.cpp /link /OUT:IdigsRecon.exe kernel32.lib user32.lib shell32.lib advapi32.lib
           dir IdigsRecon.exe
 
       - name: Build Writer.exe

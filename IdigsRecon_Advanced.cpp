@@ -1,5 +1,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
+#include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 
 // ============================================================
@@ -21,8 +23,10 @@ void* __cdecl memset(void* dst, int c, size_t n)
     while (n--) *d++ = b;
     return dst;
 }
-#include <stdlib.h>
-#include <string.h>
+
+#ifndef IMAGE_REL_BASED_DIR32
+#define IMAGE_REL_BASED_DIR32 3
+#endif
 
 #if !defined(_M_IX86)
 #error "This injection code is x86-only. Build targeting Win32 (x86)."
@@ -74,7 +78,7 @@ typedef struct _PROCESS_BASIC_INFORMATION
     NTSTATUS ExitStatus;
     PVOID    PebBaseAddress;
     ULONG    AffinityMask;
-    KPRIORITY BasePriority;
+    LONG     BasePriority;
     ULONG    UniqueProcessId;
     ULONG    InheritedFromUniqueProcessId;
 } PROCESS_BASIC_INFORMATION, *PPROCESS_BASIC_INFORMATION;
@@ -639,7 +643,7 @@ static BOOL ManualResolveImports(HANDLE hProc, PVOID remoteImage, PVOID localBuf
         PVOID modBase = GetModuleBaseByPEB(hProc, wModName);
         if (!modBase)
         {
-            fwprintf(stderr, L"[!] Manual map: could not find %S in target\n", wModName);
+            fwprintf(stderr, L"[!] Manual map: could not find %ls in target\n", wModName);
             return FALSE;
         }
 
@@ -661,7 +665,9 @@ static BOOL ManualResolveImports(HANDLE hProc, PVOID remoteImage, PVOID localBuf
                     (PIMAGE_IMPORT_BY_NAME)((BYTE*)localBuffer + origThunk[i].u1.AddressOfData);
 
                 char funcName[256] = {0};
-                SIZE_T nameLen = strnlen_s(importByName->Name, sizeof(funcName) - 1);
+                SIZE_T nameLen = 0;
+                while (importByName->Name[nameLen] && nameLen < sizeof(funcName) - 1)
+                    nameLen++;
                 if (nameLen > 0)
                     memcpy(funcName, importByName->Name, nameLen);
 
@@ -670,13 +676,16 @@ static BOOL ManualResolveImports(HANDLE hProc, PVOID remoteImage, PVOID localBuf
 
             if (!funcAddr)
             {
-                fwprintf(stderr, L"[!] Manual map: unresolved import %S!%s\n", wModName,
-                         IMAGE_SNAP_BY_ORDINAL(origThunk[i].u1.Ordinal) ? L"(ordinal)" : funcName);
+                wchar_t funcNameW[256] = {0};
+                MultiByteToWideChar(CP_ACP, 0, funcName, -1, funcNameW, 256);
+                fwprintf(stderr, L"[!] Manual map: unresolved import %ls!%ls\n", wModName,
+                         IMAGE_SNAP_BY_ORDINAL(origThunk[i].u1.Ordinal) ? L"(ordinal)" : funcNameW);
                 i++;
                 continue;
             }
 
             PVOID iatSlot = (BYTE*)remoteImage + importDesc->FirstThunk + (i * sizeof(IMAGE_THUNK_DATA32));
+            SIZE_T written = 0;
             if (!WriteProcessMemory(hProc, iatSlot, &funcAddr, sizeof(funcAddr), &written) || written != sizeof(funcAddr))
                 return FALSE;
 
