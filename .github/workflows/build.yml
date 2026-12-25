@@ -43,6 +43,12 @@ jobs:
           cl /D_M_IX86 /D_CRT_SECURE_NO_WARNINGS /MT Writer.cpp /link /OUT:Writer.exe kernel32.lib user32.lib shell32.lib advapi32.lib ole32.lib oleaut32.lib
           dir Writer.exe
 
+      - name: Build HWIDTest.exe
+        shell: cmd
+        run: |
+          cl /D_M_IX86 /D_CRT_SECURE_NO_WARNINGS /MT HWIDTest.cpp /link /OUT:HWIDTest.exe /SUBSYSTEM:CONSOLE kernel32.lib user32.lib shell32.lib advapi32.lib iphlpapi.lib ole32.lib
+          dir HWIDTest.exe
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -51,4 +57,5 @@ jobs:
             txdhgRecon.dll
             IdigsRecon.exe
             Writer.exe
+            HWIDTest.exe
           retention-days: 7
