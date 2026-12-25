@@ -1,11 +1,21 @@
-// Writer.cpp — Launches target suspended, creates shared-memory config,
-// calls injector with PID automatically, resumes target on success.
+// Writer.cpp — Launches target suspended, creates all shared-memory blocks,
+// calls injector with PID automatically, resumes target on success,
+// and stays alive while target runs so shared memory persists.
 // Build: cl Writer.cpp /link /OUT:Writer.exe
 
 #include <windows.h>
 #include <stdio.h>
 
 #define SHARED_MAP_NAME L"Local\\MS_RPC_SSP_SHARED"
+
+#define HWID_SHARED_NAMES_COUNT 4
+static const WCHAR* g_hwidSharedNames[] =
+{
+    L"Local\\uDigi_HWID",
+    L"Local\\IRFAN_HWID",
+    L"Local\\UFXR_HWID",
+    L"Local\\uDigi_HWIDFXR_HWID"
+};
 
 #define HOOK_NONE               0x00000000
 #define HOOK_VOLUME             0x00000001   // GetVolumeInformationW/A
@@ -38,15 +48,62 @@ static DWORD ParseHexDwordW(const wchar_t* s)
     return val;
 }
 
+// Track all shared-memory handles/views for cleanup
+static HANDLE g_maps[HWID_SHARED_NAMES_COUNT + 1]; // 4 HWID + 1 config
+static LPVOID g_views[HWID_SHARED_NAMES_COUNT + 1];
+static int g_mapCount = 0;
+
+static BOOL CreateSharedBlock(LPCWSTR name, LPCVOID data, DWORD dataSize, DWORD mapSize)
+{
+    HANDLE hMap = CreateFileMappingW(
+        INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, mapSize, name);
+    if (!hMap)
+    {
+        wprintf(L"[!] CreateFileMappingW(%ls) failed: %lu\n", name, GetLastError());
+        return FALSE;
+    }
+
+    LPVOID pView = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, mapSize);
+    if (!pView)
+    {
+        wprintf(L"[!] MapViewOfFile(%ls) failed: %lu\n", name, GetLastError());
+        CloseHandle(hMap);
+        return FALSE;
+    }
+
+    if (data)
+        CopyMemory(pView, data, dataSize);
+
+    g_maps[g_mapCount] = hMap;
+    g_views[g_mapCount] = pView;
+    g_mapCount++;
+
+    wprintf(L"[+] Shared memory created: %ls (%lu bytes)\n", name, mapSize);
+    return TRUE;
+}
+
+static void CleanupAll(void)
+{
+    for (int i = 0; i < g_mapCount; i++)
+    {
+        if (g_views[i])
+            UnmapViewOfFile(g_views[i]);
+        if (g_maps[i])
+            CloseHandle(g_maps[i]);
+    }
+    g_mapCount = 0;
+}
+
 int wmain(int argc, wchar_t* argv[])
 {
     if (argc < 3)
     {
-        wprintf(L"Usage: Writer.exe <target.exe> <txdhgRecon.dll> [hook_groups_hex] [inject_method]\n");
+        wprintf(L"Usage: Writer.exe <target.exe> <txdhgRecon.dll> [hwid_bin] [hook_groups_hex] [inject_method]\n");
         wprintf(L"\n");
         wprintf(L"Arguments:\n");
         wprintf(L"  <target.exe>        Full path to the target application\n");
         wprintf(L"  <txdhgRecon.dll>    Full path to the payload DLL\n");
+        wprintf(L"  [hwid_bin]          Optional .bin file with spoofed HWID data (2700 bytes)\n");
         wprintf(L"  [hook_groups_hex]   Optional hook group bitmask (default: 0x07)\n");
         wprintf(L"  [inject_method]     Optional: ntcreate | apc | manual | (default CreateRemoteThread)\n");
         wprintf(L"\n");
@@ -69,60 +126,130 @@ int wmain(int argc, wchar_t* argv[])
         wprintf(L"  0x00000100 = CPUID only\n");
         wprintf(L"\n");
         wprintf(L"Examples:\n");
-        wprintf(L"  Writer.exe \"C:\\Target.exe\" \"C:\\txdhgRecon.dll\"\n");
-        wprintf(L"  Writer.exe \"C:\\Target.exe\" \"C:\\txdhgRecon.dll\" 0x07\n");
-        wprintf(L"  Writer.exe \"C:\\Target.exe\" \"C:\\txdhgRecon.dll\" 0xEF ntcreate\n");
-        wprintf(L"  Writer.exe \"C:\\Target.exe\" \"C:\\txdhgRecon.dll\" 0x07 manual\n");
+        wprintf(L"  Writer.exe \"C:\\\\Target.exe\" \"C:\\\\txdhgRecon.dll\"\n");
+        wprintf(L"  Writer.exe \"C:\\\\Target.exe\" \"C:\\\\txdhgRecon.dll\" C:\\\\hwid_struct.bin 0x07\n");
+        wprintf(L"  Writer.exe \"C:\\\\Target.exe\" \"C:\\\\txdhgRecon.dll\" C:\\\\hwid_struct.bin 0xEF ntcreate\n");
+        wprintf(L"  Writer.exe \"C:\\\\Target.exe\" \"C:\\\\txdhgRecon.dll\" C:\\\\hwid_struct.bin 0x07 manual\n");
         return 1;
     }
 
     const wchar_t* targetPath = argv[1];
     const wchar_t* dllPath    = argv[2];
+    const wchar_t* hwidBin    = NULL; // optional .bin file
     DWORD hookGroups = HOOK_LOW_DETECTION; // default 0x07
 
+    int argIdx = 3;
     if (argc >= 4)
-        hookGroups = ParseHexDwordW(argv[3]);
+    {
+        // argv[3] could be hwid_bin or hook_groups_hex.
+        // Detect: if it starts with "0x" or is pure hex (0-9,A-F,a-f) and short, treat as hook mask.
+        // Otherwise treat as file path.
+        const wchar_t* a3 = argv[3];
+        BOOL isHex = (a3[0] == L'0' && a3[1] == L'x') ||
+                     (a3[0] >= L'0' && a3[0] <= L'9') ||
+                     (a3[0] >= L'A' && a3[0] <= L'F') ||
+                     (a3[0] >= L'a' && a3[0] <= L'f');
+        if (isHex && lstrlenW(a3) <= 10)
+        {
+            hookGroups = ParseHexDwordW(a3);
+            argIdx = 4;
+        }
+        else
+        {
+            hwidBin = a3;
+            argIdx = 4;
+        }
+    }
+
+    if (argc >= argIdx + 1)
+    {
+        const wchar_t* next = argv[argIdx];
+        BOOL isHex = (next[0] >= L'0' && next[0] <= L'9') ||
+                     (next[0] >= L'A' && next[0] <= L'F') ||
+                     (next[0] >= L'a' && next[0] <= L'f') ||
+                     (next[0] == L'0' && next[1] == L'x');
+        if (isHex && lstrlenW(next) <= 10)
+        {
+            hookGroups = ParseHexDwordW(next);
+            argIdx++;
+        }
+    }
 
     const wchar_t* injectFlag = L""; // default: no flag = CreateRemoteThread
-    if (argc >= 5)
+    if (argc >= argIdx + 1)
     {
-        if (lstrcmpiW(argv[4], L"ntcreate") == 0)
+        if (lstrcmpiW(argv[argIdx], L"ntcreate") == 0)
             injectFlag = L"--ntcreate";
-        else if (lstrcmpiW(argv[4], L"apc") == 0)
+        else if (lstrcmpiW(argv[argIdx], L"apc") == 0)
             injectFlag = L"--apc";
-        else if (lstrcmpiW(argv[4], L"manual") == 0)
+        else if (lstrcmpiW(argv[argIdx], L"manual") == 0)
             injectFlag = L"--manual";
         else
             injectFlag = L""; // unknown -> default
     }
 
     // -----------------------------------------------------------------
-    // Step 1: Create control shared memory (hook group config)
+    // Step 1: Read optional HWID bin file
     // -----------------------------------------------------------------
-    HANDLE hMap = CreateFileMappingW(
-        INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096,
-        SHARED_MAP_NAME);
+    BYTE hwidData[4096] = { 0 };
+    DWORD hwidDataSize = 0;
 
-    if (!hMap)
+    if (hwidBin)
     {
-        wprintf(L"[!] CreateFileMappingW failed: %lu\n", GetLastError());
+        HANDLE hFile = CreateFileW(
+            hwidBin, GENERIC_READ, FILE_SHARE_READ, NULL,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile != INVALID_HANDLE_VALUE)
+        {
+            DWORD fileSize = GetFileSize(hFile, NULL);
+            if (fileSize > 0 && fileSize <= sizeof(hwidData))
+            {
+                DWORD read = 0;
+                if (ReadFile(hFile, hwidData, fileSize, &read, NULL) && read == fileSize)
+                    hwidDataSize = read;
+                else
+                    wprintf(L"[!] Failed to read hwid_bin: %lu\n", GetLastError());
+            }
+            else
+            {
+                wprintf(L"[!] hwid_bin size %lu invalid (must be 1-%lu bytes)\n",
+                        fileSize, sizeof(hwidData));
+            }
+            CloseHandle(hFile);
+        }
+        else
+        {
+            wprintf(L"[!] Could not open hwid_bin: %lu (creating zero-filled blocks)\n",
+                    GetLastError());
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Step 2: Create ALL shared-memory blocks (4 HWID + 1 config)
+    // -----------------------------------------------------------------
+    DWORD hwIdBlockSize = hwidDataSize ? hwidDataSize : 4096;
+
+    for (int i = 0; i < HWID_SHARED_NAMES_COUNT; i++)
+    {
+        if (!CreateSharedBlock(g_hwidSharedNames[i],
+                               hwidBin ? hwidData : NULL,
+                               hwidDataSize, hwIdBlockSize))
+        {
+            CleanupAll();
+            return 1;
+        }
+    }
+
+    if (!CreateSharedBlock(SHARED_MAP_NAME, &hookGroups, sizeof(DWORD), 4096))
+    {
+        CleanupAll();
         return 1;
     }
 
-    LPVOID pView = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, 4096);
-    if (!pView)
-    {
-        wprintf(L"[!] MapViewOfFile failed: %lu\n", GetLastError());
-        CloseHandle(hMap);
-        return 1;
-    }
-
-    *(DWORD*)pView = hookGroups;
-    wprintf(L"[+] Shared memory created: %ls (hook groups = 0x%08X)\n",
-            SHARED_MAP_NAME, hookGroups);
+    wprintf(L"[+] Hook groups mask: 0x%08X\n", hookGroups);
 
     // -----------------------------------------------------------------
-    // Step 2: Launch target SUSPENDED (Writer owns this process)
+    // Step 3: Launch target SUSPENDED (Writer owns this process)
     // -----------------------------------------------------------------
     STARTUPINFOW si = { 0 };
     si.cb = sizeof(si);
@@ -136,8 +263,7 @@ int wmain(int argc, wchar_t* argv[])
             CREATE_SUSPENDED, NULL, NULL, &si, &pi))
     {
         wprintf(L"[!] CreateProcessW failed: %lu\n", GetLastError());
-        UnmapViewOfFile(pView);
-        CloseHandle(hMap);
+        CleanupAll();
         return 1;
     }
 
@@ -147,7 +273,7 @@ int wmain(int argc, wchar_t* argv[])
             targetPid, targetTid);
 
     // -----------------------------------------------------------------
-    // Step 3: Call injector with the PID we just created + DLL path
+    // Step 4: Call injector with the PID we just created + DLL path
     // -----------------------------------------------------------------
     wchar_t injectorCmd[MAX_PATH * 2] = { 0 };
     if (injectFlag[0] != L'\0')
@@ -173,15 +299,14 @@ int wmain(int argc, wchar_t* argv[])
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        UnmapViewOfFile(pView);
-        CloseHandle(hMap);
+        CleanupAll();
         return 1;
     }
 
     wprintf(L"[+] Waiting for injector to finish...\n");
 
     // -----------------------------------------------------------------
-    // Step 4: Wait for injector, resume target on success, kill on fail
+    // Step 5: Wait for injector, resume target on success, kill on fail
     // -----------------------------------------------------------------
     WaitForSingleObject(piInjector.hProcess, INFINITE);
 
@@ -202,14 +327,13 @@ int wmain(int argc, wchar_t* argv[])
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        UnmapViewOfFile(pView);
-        CloseHandle(hMap);
+        CleanupAll();
         wprintf(L"[+] Writer done.\n");
         return 1;
     }
 
     // -----------------------------------------------------------------
-    // Step 5: Keep Writer alive while target runs so shared memory
+    // Step 6: Keep Writer alive while target runs so shared memory
     // blocks stay valid for the injected DLL to read. Writer owns the
     // named file-mapping handles; if Writer exits, the sections are
     // destroyed and the DLL can't read them.
@@ -223,8 +347,7 @@ int wmain(int argc, wchar_t* argv[])
 
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    UnmapViewOfFile(pView);
-    CloseHandle(hMap);
+    CleanupAll();
 
     wprintf(L"[+] Writer done.\n");
     return 0;
