@@ -253,7 +253,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
             return FALSE;
         }
 
-        DebugLogFmt("HookIATFunction: found %s!%s at IAT slot %p", targetModule, targetFunc, pIATSlot);
+        DebugLogA("HookIATFunction: found import in host IAT");
 
         DWORD oldProtect = 0;
         if (!VirtualProtect(pIATSlot, sizeof(PROC), PAGE_READWRITE, &oldProtect))
@@ -266,7 +266,8 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         PROC original = *(PROC*)pIATSlot;
         *ppOriginal = original;
 
-        DebugLogFmt("HookIATFunction: original=%p, hook=%p", original, pHook);
+        DebugLogFmt("HookIATFunction: original=0x%08X", (DWORD)original);
+        DebugLogFmt("HookIATFunction: hook=0x%08X", (DWORD)pHook);
 
         // Write the hook
         SIZE_T written = 0;
@@ -281,7 +282,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         VirtualProtect(pIATSlot, sizeof(PROC), oldProtect, &oldProtect);
         FlushInstructionCache(GetCurrentProcess(), pIATSlot, sizeof(PROC));
 
-        DebugLogFmt("HookIATFunction: SUCCESS hooked %s!%s", targetModule, targetFunc);
+        DebugLogA("HookIATFunction: SUCCESS");
 
         // Track this hook for cleanup
         PIAT_HOOK_ENTRY entry = (PIAT_HOOK_ENTRY)HeapAlloc(GetProcessHeap(), 0, sizeof(IAT_HOOK_ENTRY));
@@ -898,7 +899,7 @@ static void ReadHwidSharedMemory(void)
             continue;
         }
 
-        DebugLogFmt("ReadHwidSharedMemory: Magic=0x%08X (expected 0x55465852)", pHwid->Magic);
+        DebugLogFmt("ReadHwidSharedMemory: Magic=0x%08X", pHwid->Magic);
 
         // Validate magic number before trusting the spoofed data
         if (pHwid->Magic == 0x55465852)
@@ -1007,8 +1008,7 @@ static BOOL WINAPI HookedGetVolumeInformationW(
             lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
             lpFileSystemNameBuffer, nFileSystemNameSize);
 
-    DebugLogFmt("HookedGetVolumeInformationW: g_hwidCached=%d, Volume_Serial=0x%08X",
-                g_hwidCached ? 1 : 0, g_cachedHwid.Volume_Serial);
+    DebugLogFmt("HookedGetVolumeInformationW: Volume_Serial=0x%08X", g_cachedHwid.Volume_Serial);
 
     if (g_hwidCached && lpVolumeSerialNumber)
         *lpVolumeSerialNumber = g_cachedHwid.Volume_Serial;
@@ -1569,7 +1569,7 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
     if (!hHostModule)
         hHostModule = GetModuleHandleW(NULL); // the host EXE
 
-    DebugLogFmt("HookHostAPIsByGroups: hHostModule=%p, groups=0x%08X", hHostModule, groups);
+    DebugLogFmt("HookHostAPIsByGroups: groups=0x%08X", groups);
 
     BOOL ok = TRUE;
 
@@ -1653,8 +1653,6 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
     // Decide which hook groups to enable for this target
     g_hookGroups = DetermineHookGroups();
     DebugLogFmt("InitializePayload: g_hookGroups=0x%08X", g_hookGroups);
-
-    // Read HWID shared memory from target application
     ReadHwidSharedMemory();
 
     // Link the HWID cache to the CPUID trapper and install the CPUID trap
