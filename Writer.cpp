@@ -376,7 +376,7 @@ int wmain(int argc, wchar_t* argv[])
                      L"Global\\MS_EVT_SYNC_%08lx", targetPid ^ XOR_KEY);
 
         HANDLE hSyncEvent = NULL;
-        for (int i = 0; i < 50; i++)
+        for (int i = 0; i < 200; i++)
         {
             hSyncEvent = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, syncEventName);
             if (hSyncEvent)

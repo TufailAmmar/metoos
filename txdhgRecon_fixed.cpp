@@ -1625,22 +1625,24 @@ static BOOL HookIATInAllModules(DWORD groups)
     PLIST_ENTRY head = &ldr->InLoadOrderModuleList;
     PLIST_ENTRY flink = head->Flink;
 
-    __try
+    while (flink && flink != head)
     {
-        while (flink && flink != head)
-        {
-            Ptxdhg_LDR_DATA_TABLE_ENTRY entry =
-                (Ptxdhg_LDR_DATA_TABLE_ENTRY)flink;
-            flink = entry->InLoadOrderLinks.Flink;
+        Ptxdhg_LDR_DATA_TABLE_ENTRY entry =
+            (Ptxdhg_LDR_DATA_TABLE_ENTRY)flink;
+        PLIST_ENTRY next = entry->InLoadOrderLinks.Flink;
 
+        __try
+        {
             HMODULE hMod = (HMODULE)entry->DllBase;
             if (hMod)
                 HookIATInSingleModule(hMod, groups);
         }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        // Loader list was mutated mid-walk; hooks already installed remain.
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            // One module's import table is unreadable — skip it, keep walking.
+        }
+
+        flink = next;
     }
 
     return TRUE;
