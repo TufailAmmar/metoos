@@ -80,18 +80,22 @@ wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 static void DiagLogA(LPCSTR msg, DWORD val)
 {
     WCHAR tempDir[MAX_PATH] = { 0 };
-    GetTempPathW(MAX_PATH, tempDir);
-    WCHAR tempPath[MAX_PATH] = { 0 };
-    wsprintfW(tempPath, L"%ls\\txdhg_diag.txt", tempDir);
+    DWORD tlen = GetTempPathW(MAX_PATH, tempDir);
+    if (tlen == 0 || tlen > MAX_PATH) return;
 
-    HANDLE h = CreateFileW(tempPath, FILE_APPEND_DATA,
+    WCHAR tempPath[MAX_PATH] = { 0 };
+    if (wsprintfW(tempPath, L"%ls\\txdhg_diag.txt", tempDir) <= 0) return;
+
+    HANDLE h = CreateFileW(tempPath, GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE)
-        h = CreateFileA("txdhg_diag.txt", FILE_APPEND_DATA,
+    {
+        h = CreateFileA("txdhg_diag.txt", GENERIC_WRITE,
                         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
+        if (h == INVALID_HANDLE_VALUE) return;
+    }
     SetFilePointer(h, 0, NULL, FILE_END);
     DWORD written = 0;
     WriteFile(h, msg, lstrlenA(msg), &written, NULL);
@@ -685,6 +689,7 @@ extern "C" BOOL WINAPI DllEntryPoint(HINSTANCE hInstance, DWORD dwReason, LPVOID
 
 static DWORD WINAPI PayloadWorkerThread(LPVOID lpParam)
 {
+    DiagLogA("WORKER_START", 0);
     HMODULE hInst = (HMODULE)lpParam;
     InitializePayload(hInst, 0, 0);
     return 0;
