@@ -79,9 +79,18 @@ wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 // ============================================================
 static void DiagLogA(LPCSTR msg, DWORD val)
 {
-    HANDLE h = CreateFileA("txdhg_diag.txt", FILE_APPEND_DATA,
+    WCHAR tempDir[MAX_PATH] = { 0 };
+    GetTempPathW(MAX_PATH, tempDir);
+    WCHAR tempPath[MAX_PATH] = { 0 };
+    wsprintfW(tempPath, L"%ls\\txdhg_diag.txt", tempDir);
+
+    HANDLE h = CreateFileW(tempPath, FILE_APPEND_DATA,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        h = CreateFileA("txdhg_diag.txt", FILE_APPEND_DATA,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
     SetFilePointer(h, 0, NULL, FILE_END);
     DWORD written = 0;
@@ -609,6 +618,7 @@ extern "C" BOOL WINAPI DllEntryPoint(HINSTANCE hInstance, DWORD dwReason, LPVOID
     {
     case DLL_PROCESS_ATTACH:
     {
+        DiagLogA("DLL_ATTACH", 0);
         DisableThreadLibraryCalls(hInstance);
         g_moduleHandle = hInstance;
 
