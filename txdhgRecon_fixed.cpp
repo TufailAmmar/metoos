@@ -629,6 +629,18 @@ extern "C" BOOL WINAPI DllEntryPoint(HINSTANCE hInstance, DWORD dwReason, LPVOID
     {
     case DLL_PROCESS_ATTACH:
     {
+        // Direct, minimal file write to confirm DllEntryPoint runs at all
+        {
+            DWORD dw = 0;
+            HANDLE h = CreateFileA("C:\\Users\\Public\\txdhg_attach.txt",
+                                   GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                WriteFile(h, "attach", 6, &dw, NULL);
+                CloseHandle(h);
+            }
+        }
         DiagLogA("DLL_ATTACH", 0);
         DisableThreadLibraryCalls(hInstance);
         g_moduleHandle = hInstance;
