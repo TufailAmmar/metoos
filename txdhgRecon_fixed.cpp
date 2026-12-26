@@ -733,6 +733,12 @@ extern "C" {
 // DllMain — minimal work only
 // ============================================================
 
+// Forward declaration — HookedGetVolumeInformationW is defined later in this file
+static BOOL WINAPI HookedGetVolumeInformationW(
+    LPCWSTR lpRootPathName, LPWSTR lpVolumeNameBuffer, DWORD nVolumeNameSize,
+    LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
+    LPDWORD lpFileSystemFlags, LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize);
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpReserved)
 {
     switch (dwReason)
