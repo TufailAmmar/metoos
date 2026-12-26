@@ -562,7 +562,11 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
 static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
 {
     HANDLE hProc = OpenProcess(PROCESS_INJECT_ACCESS, FALSE, pid);
-    if (!hProc) return FALSE;
+    if (!hProc)
+    {
+        fwprintf(stderr, L"[!] NtCreateThreadEx: OpenProcess failed: %lu\n", GetLastError());
+        return FALSE;
+    }
 
     if (!IsTargetX86(hProc))
     {
@@ -578,21 +582,23 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
         CloseHandle(hProc);
         return FALSE;
     }
+    fwprintf(stderr, L"[+] NtCreateThreadEx: kernel32 found in target PEB\n");
 
     HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
-    if (!hNtdll) { CloseHandle(hProc); return FALSE; }
+    if (!hNtdll) { fwprintf(stderr, L"[!] NtCreateThreadEx: GetModuleHandle ntdll failed\n"); CloseHandle(hProc); return FALSE; }
 
     PNtCreateThreadEx NtCreateThreadEx =
         (PNtCreateThreadEx)GetProcAddress(hNtdll, "NtCreateThreadEx");
-    if (!NtCreateThreadEx) { CloseHandle(hProc); return FALSE; }
+    if (!NtCreateThreadEx) { fwprintf(stderr, L"[!] NtCreateThreadEx: GetProcAddress NtCreateThreadEx failed\n"); CloseHandle(hProc); return FALSE; }
 
     SIZE_T dll_len = (lstrlenW(dll_path) + 1) * sizeof(WCHAR);
     LPVOID pRemote = VirtualAllocEx(hProc, NULL, dll_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!pRemote) { CloseHandle(hProc); return FALSE; }
+    if (!pRemote) { fwprintf(stderr, L"[!] NtCreateThreadEx: VirtualAllocEx failed: %lu\n", GetLastError()); CloseHandle(hProc); return FALSE; }
 
     SIZE_T written = 0;
     if (!WriteProcessMemory(hProc, pRemote, (LPVOID)dll_path, dll_len, &written) || written != dll_len)
     {
+        fwprintf(stderr, L"[!] NtCreateThreadEx: WriteProcessMemory failed: %lu\n", GetLastError());
         VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE);
         CloseHandle(hProc);
         return FALSE;
@@ -608,10 +614,12 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
 
     if (!loadLibAddr)
     {
+        fwprintf(stderr, L"[!] NtCreateThreadEx: ResolveExport LoadLibraryW failed\n");
         VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE);
         CloseHandle(hProc);
         return FALSE;
     }
+    fwprintf(stderr, L"[+] NtCreateThreadEx: LoadLibraryW resolved at %p\n", loadLibAddr);
 
     HANDLE hThread = NULL;
     NTSTATUS status = NtCreateThreadEx(
@@ -629,19 +637,25 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
 
     if (status != STATUS_SUCCESS || !hThread)
     {
+        fwprintf(stderr, L"[!] NtCreateThreadEx: NtCreateThreadEx failed: 0x%08X\n", status);
         VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE);
         CloseHandle(hProc);
         return FALSE;
     }
+    fwprintf(stderr, L"[+] NtCreateThreadEx: remote thread created, waiting for LoadLibraryW...\n");
 
     DWORD waitResult = WaitForSingleObject(hThread, 30000); // 30s timeout, never hang forever
     DWORD exitCode = 0;
     if (waitResult == WAIT_OBJECT_0)
         GetExitCodeThread(hThread, &exitCode);
+    else
+        fwprintf(stderr, L"[!] NtCreateThreadEx: WaitForSingleObject returned %lu\n", waitResult);
 
     CloseHandle(hThread);
     VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE);
     CloseHandle(hProc);
+
+    fwprintf(stderr, L"[+] NtCreateThreadEx: LoadLibraryW exit code=%lu waitResult=%lu\n", exitCode, waitResult);
 
     return (waitResult == WAIT_OBJECT_0) && (exitCode != 0);
 }
