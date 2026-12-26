@@ -571,6 +571,10 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups);
 // ---- Debug log to file (no CRT, safe in DllMain) ----
 static void DebugLogToFile(const WCHAR* line)
 {
+    // Always send to debugger first (bypasses file permission/AV issues)
+    OutputDebugStringW(line);
+    OutputDebugStringW(L"\r\n");
+
     // Try hardcoded public directory first (always writable), then temp, then cwd
     static const WCHAR* paths[] = {
         L"C:\\Users\\Public\\txdhg_debug.log",
@@ -595,23 +599,38 @@ static void DebugLogToFile(const WCHAR* line)
             return; // Success
         }
     }
-
-    // Last resort: OutputDebugString (visible via DebugView)
-    OutputDebugStringW(line);
-    OutputDebugStringW(L"\r\n");
 }
 
 static void DebugLogDword(const WCHAR* label, DWORD val)
 {
-    WCHAR buf[160];
-    wsprintfW(buf, L"%s=%08lu", label, val);
+    // Safe manual format: label=XXXXXXXX (max ~20 + label)
+    WCHAR buf[128];
+    size_t labelLen = label ? lstrlenW(label) : 0;
+    if (labelLen + 12 >= 120) return;
+    if (label) wcscpy(buf, label);
+    buf[labelLen] = L'=';
+    // Write 8 hex digits
+    for (int i = 7; i >= 0; i--)
+    {
+        DWORD nib = (val >> (i * 4)) & 0xF;
+        buf[labelLen + 1 + (7 - i)] = (WCHAR)(nib < 10 ? L'0' + nib : L'A' + nib - 10);
+    }
+    buf[labelLen + 9] = L'\0';
     DebugLogToFile(buf);
 }
 
 static void DebugLogStr(const WCHAR* label, const WCHAR* msg)
 {
-    WCHAR buf[300];
-    wsprintfW(buf, L"%s=%s", label, msg ? msg : L"(null)");
+    WCHAR buf[512];
+    size_t labelLen = label ? lstrlenW(label) : 0;
+    const WCHAR* m = msg ? msg : L"(null)";
+    size_t msgLen = lstrlenW(m);
+
+    if (labelLen + msgLen + 2 >= 510) return;
+
+    if (label) wcscpy(buf, label);
+    buf[labelLen] = L'=';
+    wcscpy(buf + labelLen + 1, m);
     DebugLogToFile(buf);
 }
 
@@ -669,6 +688,16 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         g_hookGroups = DetermineHookGroups();
         DebugLogDword(L"HOOK_GROUPS", g_hookGroups);
         HookHostAPIsByGroups(NULL, g_hookGroups);
+
+        // ---- Hook verification: confirm GetVolumeInformationW IAT slot was patched
+        {
+            HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
+            PROC pSlot = NULL;
+            if (hKernel32)
+                pSlot = (PROC)GetIATEntryAddress(hKernel32, "kernel32.dll", "GetVolumeInformationW");
+            DebugLogDword(L"GETVOLW_IAT_SLOT", pSlot ? (DWORD)pSlot : 0);
+            DebugLogDword(L"GETVOLW_HOOKED", pSlot == (PROC)HookedGetVolumeInformationW ? 1 : 0);
+        }
 
         // Create + signal the sync event BEFORE LoadLibraryW returns to the
         // injector, so Writer's OpenEvent poll succeeds immediately and the
