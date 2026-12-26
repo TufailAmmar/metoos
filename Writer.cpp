@@ -29,6 +29,8 @@ static const WCHAR* g_hwidSharedNames[] =
 #define HOOK_CPUID              0x00000100   // CPUID VEH trap (highest detection)
 #define HOOK_ALL                0xFFFFFFFF
 
+#define XOR_KEY                 0xA5A5A5A5
+
 // Common combinations
 #define HOOK_LOW_DETECTION      (HOOK_VOLUME | HOOK_HOSTNAME | HOOK_MAC)   // 0x07
 #define HOOK_ALL_EXCEPT_CPUID   (HOOK_ALL & ~HOOK_CPUID)                   // all except bit 0x100
@@ -364,6 +366,38 @@ int wmain(int argc, wchar_t* argv[])
 
     if (injectorExitCode == 0)
     {
+        // Wait for the injected DLL to signal that hooks are installed.
+        // The DLL creates Global\MS_EVT_SYNC_<pid^XOR_KEY> and signals it
+        // at the end of InitializePayload, after HookHostAPIsByGroups runs.
+        // This avoids a race where the target's main thread calls a hooked
+        // API before the worker thread has finished installing IAT hooks.
+        wchar_t syncEventName[MAX_PATH];
+        _snwprintf_s(syncEventName, _countof(syncEventName), _TRUNCATE,
+                     L"Global\\MS_EVT_SYNC_%08lx", targetPid ^ XOR_KEY);
+
+        HANDLE hSyncEvent = NULL;
+        for (int i = 0; i < 50; i++)
+        {
+            hSyncEvent = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, syncEventName);
+            if (hSyncEvent)
+                break;
+            Sleep(100);
+        }
+
+        if (hSyncEvent)
+        {
+            DWORD waitResult = WaitForSingleObject(hSyncEvent, 10000);
+            if (waitResult == WAIT_OBJECT_0)
+                wprintf(L"[+] DLL signaled hooks installed\n");
+            else
+                wprintf(L"[!] Timed out waiting for hook-install signal (resuming anyway)\n");
+            CloseHandle(hSyncEvent);
+        }
+        else
+        {
+            wprintf(L"[!] Could not open sync event (resuming anyway)\n");
+        }
+
         wprintf(L"[+] Injection successful. Resuming target...\n");
         ResumeThread(pi.hThread);
     }
