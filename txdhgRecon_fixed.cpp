@@ -213,11 +213,16 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
     if (!hModule || !targetModule || !targetFunc || !pHook || !ppOriginal)
         return FALSE;
 
+    // Convert module handle to name for logging
+    WCHAR modName[MAX_PATH] = { 0 };
+    GetModuleFileNameW(hModule, modName, MAX_PATH);
+
     EnterCriticalSection(&g_iatHookCriticalSection);
     {
         PROC pIATSlot = (PROC)GetIATEntryAddress(hModule, targetModule, targetFunc);
         if (!pIATSlot)
         {
+            DebugLogStr(L"IAT_MISS", modName);
             LeaveCriticalSection(&g_iatHookCriticalSection);
             return FALSE;
         }
@@ -257,6 +262,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
             g_iatHookList = entry;
         }
 
+        DebugLogStr(L"IAT_HOOKED", modName);
         LeaveCriticalSection(&g_iatHookCriticalSection);
         return TRUE;
     }
@@ -558,6 +564,43 @@ static void ReadHwidSharedMemory(void);
 static DWORD DetermineHookGroups(void);
 static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups);
 
+// ---- Debug log to file (no CRT, safe in DllMain) ----
+static void DebugLogDword(const WCHAR* label, DWORD val)
+{
+    WCHAR buf[128];
+    wsprintfW(buf, L"%s=%08lu", label, val);
+    HANDLE hFile = CreateFileW(L"C:\\txdhg_debug.log", FILE_APPEND_DATA,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        SetFilePointer(hFile, 0, NULL, FILE_END);
+        DWORD written = 0;
+        WriteFile(hFile, buf, (DWORD)(lstrlenW(buf) * sizeof(WCHAR)), &written, NULL);
+        WCHAR nl[] = L"\r\n";
+        WriteFile(hFile, nl, 4, &written, NULL);
+        CloseHandle(hFile);
+    }
+}
+
+static void DebugLogStr(const WCHAR* label, const WCHAR* msg)
+{
+    WCHAR buf[256];
+    wsprintfW(buf, L"%s=%s", label, msg ? msg : L"(null)");
+    HANDLE hFile = CreateFileW(L"C:\\txdhg_debug.log", FILE_APPEND_DATA,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        SetFilePointer(hFile, 0, NULL, FILE_END);
+        DWORD written = 0;
+        WriteFile(hFile, buf, (DWORD)(lstrlenW(buf) * sizeof(WCHAR)), &written, NULL);
+        WCHAR nl[] = L"\r\n";
+        WriteFile(hFile, nl, 4, &written, NULL);
+        CloseHandle(hFile);
+    }
+}
+
 // --- CPUID trap (CpuidTrap.cpp) ---------------------------------
 // Links the shared HWID cache to the CPUID trapper and installs/removes it.
 extern "C" {
@@ -597,9 +640,12 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         // Initialize TLS
         InitializeRuntime();
 
+        DebugLogStr(L"DLLMAIN", L"PROCESS_ATTACH");
+
         // Read HWID shared memory BEFORE installing hooks, so hooks
         // have cached spoofed data to return.
         ReadHwidSharedMemory();
+        DebugLogDword(L"HWID_CACHED", g_hwidCached ? 1 : 0);
 
         // Decide which hook groups to enable and install IAT hooks
         // SYNCHRONOUSLY before DllMain returns. This guarantees the
@@ -607,6 +653,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         // eliminating the async race where the target's main thread
         // could call a hooked API before the worker thread installed it.
         g_hookGroups = DetermineHookGroups();
+        DebugLogDword(L"HOOK_GROUPS", g_hookGroups);
         HookHostAPIsByGroups(NULL, g_hookGroups);
 
         // Create + signal the sync event BEFORE LoadLibraryW returns to the
@@ -619,6 +666,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
             wsprintfW(evtName,
                       L"Global\\MS_EVT_SYNC_%08lx", current_pid ^ XOR_KEY);
             g_globalSyncEvent = CreateEventW(NULL, TRUE, FALSE, evtName);
+            DebugLogDword(L"SYNC_EVENT", g_globalSyncEvent ? 1 : 0);
             if (g_globalSyncEvent)
                 SetEvent(g_globalSyncEvent);
         }
@@ -774,17 +822,20 @@ static DWORD DetermineHookGroups(void)
     {
         groups = ParseHexDword(envBuf);
         explicitConfig = TRUE;
+        DebugLogDword(L"HOOK_SRC_ENV", groups);
         return groups;
     }
 
     // 2. Shared-memory config flag (writer component sets the mask)
     HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, SHARED_MAP_NAME);
+    DebugLogDword(L"HOOK_SHARED_MAP_OPEN", hMap ? 1 : 0);
     if (hMap)
     {
         LPVOID pView = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 4096);
         if (pView)
         {
             DWORD configFlags = *(DWORD*)pView;
+            DebugLogDword(L"HOOK_SHARED_CONFIG", configFlags);
             if (configFlags != 0)
             {
                 groups = configFlags;
@@ -1635,7 +1686,12 @@ static BOOL HookIATInAllModules(DWORD groups)
         {
             HMODULE hMod = (HMODULE)entry->DllBase;
             if (hMod)
+            {
+                WCHAR modName[MAX_PATH] = { 0 };
+                GetModuleFileNameW(hMod, modName, MAX_PATH);
+                DebugLogStr(L"MODULE", modName);
                 HookIATInSingleModule(hMod, groups);
+            }
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
