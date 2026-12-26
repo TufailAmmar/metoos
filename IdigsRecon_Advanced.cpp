@@ -493,13 +493,11 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    // Ensure kernel32 is in the target PEB (primes loader for CREATE_SUSPENDED targets)
-    if (!EnsureModuleLoaded(hProc, L"kernel32.dll", 10000))
-    {
-        fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
-        CloseHandle(hProc);
-        return FALSE;
-    }
+    // NOTE: No PEB priming needed. For system DLLs (kernel32), the base address
+    // is identical across all 32-bit processes on the system (system-wide ASLR).
+    // GetProcAddress in our own process gives an address valid in the target.
+    // This lets us inject into a CREATE_SUSPENDED process without ever resuming
+    // its threads — avoiding both the fast-exit race and loader-lock deadlock.
 
     SIZE_T dll_len = (lstrlenW(dll_path) + 1) * sizeof(WCHAR);
     LPVOID pRemote = VirtualAllocEx(hProc, NULL, dll_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -513,18 +511,11 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    PVOID kernel32Base = GetModuleBaseByPEB(hProc, L"kernel32.dll");
-    if (!kernel32Base)
-        kernel32Base = GetModuleBaseByPEB(hProc, L"kernelbase.dll");
-
-    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
-    PNtQueryInformationProcess NtQueryInfo = (PNtQueryInformationProcess)GetProcAddress(hNtdll, "NtQueryInformationProcess");
-
+    // Resolve LoadLibraryW from our own kernel32 — same base address in target.
+    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
     FARPROC loadLibAddr = NULL;
-    if (kernel32Base)
-    {
-        loadLibAddr = ResolveExportInTargetPEB(hProc, kernel32Base, "LoadLibraryW");
-    }
+    if (hKernel32)
+        loadLibAddr = GetProcAddress(hKernel32, "LoadLibraryW");
 
     if (!loadLibAddr)
     {
@@ -575,14 +566,11 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    // Ensure kernel32 is in the target PEB (primes loader for CREATE_SUSPENDED targets)
-    if (!EnsureModuleLoaded(hProc, L"kernel32.dll", 10000))
-    {
-        fwprintf(stderr, L"[!] kernel32.dll not loaded in target PID %lu (process not initialized)\n", pid);
-        CloseHandle(hProc);
-        return FALSE;
-    }
-    fwprintf(stderr, L"[+] NtCreateThreadEx: kernel32 found in target PEB\n");
+    // NOTE: No PEB priming needed. For system DLLs (kernel32), the base address
+    // is identical across all 32-bit processes on the system (system-wide ASLR).
+    // GetProcAddress in our own process gives an address valid in the target.
+    // This lets us inject into a CREATE_SUSPENDED process without ever resuming
+    // its threads — avoiding both the fast-exit race and loader-lock deadlock.
 
     HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
     if (!hNtdll) { fwprintf(stderr, L"[!] NtCreateThreadEx: GetModuleHandle ntdll failed\n"); CloseHandle(hProc); return FALSE; }
@@ -604,22 +592,20 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
         return FALSE;
     }
 
-    PVOID kernel32Base = GetModuleBaseByPEB(hProc, L"kernel32.dll");
-    if (!kernel32Base)
-        kernel32Base = GetModuleBaseByPEB(hProc, L"kernelbase.dll");
-
+    // Resolve LoadLibraryW from our own kernel32 — same base address in target.
+    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
     FARPROC loadLibAddr = NULL;
-    if (kernel32Base)
-        loadLibAddr = ResolveExportInTargetPEB(hProc, kernel32Base, "LoadLibraryW");
+    if (hKernel32)
+        loadLibAddr = GetProcAddress(hKernel32, "LoadLibraryW");
 
     if (!loadLibAddr)
     {
-        fwprintf(stderr, L"[!] NtCreateThreadEx: ResolveExport LoadLibraryW failed\n");
+        fwprintf(stderr, L"[!] NtCreateThreadEx: GetProcAddress LoadLibraryW failed\n");
         VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE);
         CloseHandle(hProc);
         return FALSE;
     }
-    fwprintf(stderr, L"[+] NtCreateThreadEx: LoadLibraryW resolved at %p\n", loadLibAddr);
+    fwprintf(stderr, L"[+] NtCreateThreadEx: LoadLibraryW at %p (system-wide base)\n", loadLibAddr);
 
     HANDLE hThread = NULL;
     NTSTATUS status = NtCreateThreadEx(
