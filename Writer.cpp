@@ -33,9 +33,12 @@ static const WCHAR* g_hwidSharedNames[] =
 #define HOOK_LOW_DETECTION      (HOOK_VOLUME | HOOK_HOSTNAME | HOOK_MAC)   // 0x07
 #define HOOK_ALL_EXCEPT_CPUID   (HOOK_ALL & ~HOOK_CPUID)                   // all except bit 0x100
 
-// Simple hex string -> DWORD parser (replaces wcstoul to avoid CRT dependency)
+// Simple hex string -> DWORD parser (replaces wcstoul to avoid CRT dependency).
+// Accepts optional leading "0x" / "0X" prefix.
 static DWORD ParseHexDwordW(const wchar_t* s)
 {
+    if (s[0] == L'0' && (s[1] == L'x' || s[1] == L'X'))
+        s += 2;
     DWORD val = 0;
     for (; *s; s++)
     {
@@ -46,6 +49,15 @@ static DWORD ParseHexDwordW(const wchar_t* s)
         else break;
     }
     return val;
+}
+
+// Compare inject-method flag, accepting both "ntcreate" and "--ntcreate"
+static BOOL IsInjectMethodFlag(const wchar_t* arg, const wchar_t* method)
+{
+    const wchar_t* p = arg;
+    if (p[0] == L'-' && p[1] == L'-') p += 2;   // --ntcreate
+    else if (p[0] == L'-') p += 1;              // -ntcreate
+    return lstrcmpiW(p, method) == 0;
 }
 
 // Track all shared-memory handles/views for cleanup
@@ -183,11 +195,11 @@ int wmain(int argc, wchar_t* argv[])
     const wchar_t* injectFlag = L""; // default: no flag = CreateRemoteThread
     if (argc >= argIdx + 1)
     {
-        if (lstrcmpiW(argv[argIdx], L"ntcreate") == 0)
+        if (IsInjectMethodFlag(argv[argIdx], L"ntcreate"))
             injectFlag = L"--ntcreate";
-        else if (lstrcmpiW(argv[argIdx], L"apc") == 0)
+        else if (IsInjectMethodFlag(argv[argIdx], L"apc"))
             injectFlag = L"--apc";
-        else if (lstrcmpiW(argv[argIdx], L"manual") == 0)
+        else if (IsInjectMethodFlag(argv[argIdx], L"manual"))
             injectFlag = L"--manual";
         else
             injectFlag = L""; // unknown -> default
@@ -293,7 +305,7 @@ int wmain(int argc, wchar_t* argv[])
     }
 
     DWORD targetPid = GetProcessId(pi.hProcess);
-    DWORD targetTid = GetProcessId(pi.hThread);
+    DWORD targetTid = GetThreadId(pi.hThread);
     wprintf(L"[+] Target launched suspended: PID=%lu, TID=%lu\n",
             targetPid, targetTid);
 
