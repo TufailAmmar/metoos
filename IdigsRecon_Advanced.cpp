@@ -377,11 +377,12 @@ static BOOL IsDllX86(LPCWSTR dllPath)
 // CREATE_SUSPENDED targets where PEB is empty until the loader
 // runs at least once.
 //
-// Threads are resumed to let the loader run, then RE-SUSPENDED
-// so the target stays paused while the injector loads the DLL.
-// Re-suspending is safe here: the loader has already released
-// the loader lock, so the later LoadLibraryW call from the
-// injected thread won't deadlock.
+// Threads are LEFT RUNNING after priming: re-suspending them can
+// leave a thread suspended while holding the Windows loader lock,
+// which would deadlock any later LoadLibraryW call from an injected
+// thread (classic loader-lock deadlock). A tight SwitchToThread()
+// poll finds kernel32 within microseconds, so fast-exiting targets
+// don't get long enough to exit before injection completes.
 // ============================================================
 
 static BOOL PrimeTargetLoader(HANDLE hProc)
@@ -420,12 +421,17 @@ static BOOL PrimeTargetLoader(HANDLE hProc)
         return FALSE;
 
     // Resume all threads so the loader runs and populates the PEB module list.
+    // Threads are LEFT RUNNING after priming: re-suspending them can leave a
+    // thread suspended while holding the Windows loader lock, which would
+    // deadlock the injected thread's LoadLibraryW call (classic loader-lock
+    // deadlock). With tight polling below we find kernel32 within
+    // microseconds, so fast-exiting targets don't get long enough to exit
+    // before injection completes.
     for (int i = 0; i < threadCount; i++)
         ResumeThread(hThreads[i]);
 
-    // Poll for kernel32.dll in the PEB. Tight loop (no sleep) so we catch
-    // the loader populating the PEB within microseconds. Once found, suspend
-    // all threads so the target stays paused for injection.
+    // Poll for kernel32.dll in the PEB. Tight loop (SwitchToThread) so we
+    // catch the loader populating the PEB within microseconds.
     BOOL found = FALSE;
     DWORD start = GetTickCount();
     while (GetTickCount() - start < 5000)
@@ -435,16 +441,10 @@ static BOOL PrimeTargetLoader(HANDLE hProc)
             found = TRUE;
             break;
         }
-        // Yield briefly to avoid pegging CPU, but poll as fast as possible.
         SwitchToThread();
     }
 
-    // Suspend all threads again so the target stays paused for injection.
-    // Safe: the loader already released the loader lock, so the injected
-    // thread's LoadLibraryW won't deadlock.
-    for (int i = 0; i < threadCount; i++)
-        SuspendThread(hThreads[i]);
-
+    // Close thread handles (threads keep running)
     for (int i = 0; i < threadCount; i++)
         CloseHandle(hThreads[i]);
 
