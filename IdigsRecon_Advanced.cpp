@@ -4,6 +4,12 @@
 #include <string.h>
 #include <stdio.h>
 
+// Targeted process access rights for DLL injection (avoids needing SeDebugPrivilege
+// on many systems when target is owned by the same user).
+#define PROCESS_INJECT_ACCESS \
+    (PROCESS_TERMINATE | PROCESS_CREATE_THREAD | PROCESS_VM_READ | \
+     PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION | SYNCHRONIZE)
+
 // ============================================================
 // Minimal CRT replacements (same as txdhgRecon_fixed.cpp)
 // ============================================================
@@ -447,7 +453,7 @@ static BOOL EnsureModuleLoaded(HANDLE hProc, LPCWSTR moduleName, DWORD timeoutMs
 
 static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
 {
-    HANDLE hProc = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+    HANDLE hProc = OpenProcess(PROCESS_INJECT_ACCESS, FALSE, pid);
     if (!hProc) return FALSE;
 
     if (!IsTargetX86(hProc))
@@ -525,7 +531,7 @@ static BOOL InjectDllCreateRemoteThread(DWORD pid, LPCWSTR dll_path)
 
 static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
 {
-    HANDLE hProc = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+    HANDLE hProc = OpenProcess(PROCESS_INJECT_ACCESS, FALSE, pid);
     if (!hProc) return FALSE;
 
     if (!IsTargetX86(hProc))
@@ -620,7 +626,7 @@ static BOOL InjectDllNtCreateThreadEx(DWORD pid, LPCWSTR dll_path)
 
 static BOOL InjectDllAPC(DWORD pid, LPCWSTR dll_path)
 {
-    HANDLE hProc = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+    HANDLE hProc = OpenProcess(PROCESS_INJECT_ACCESS, FALSE, pid);
     if (!hProc) return FALSE;
 
     if (!IsTargetX86(hProc))
@@ -849,7 +855,7 @@ static BOOL ManualApplyRelocs(HANDLE hProc, PVOID remoteImage, PVOID localBuffer
 
 static BOOL ManualMapDll(DWORD pid, LPCWSTR dll_path)
 {
-    HANDLE hProc = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+    HANDLE hProc = OpenProcess(PROCESS_INJECT_ACCESS, FALSE, pid);
     if (!hProc) return FALSE;
 
     if (!IsTargetX86(hProc))
@@ -1288,11 +1294,9 @@ int wmain(int argc, WCHAR **argv)
 {
     ParseArgs(argc, argv);
 
-    if (!EnableDebugPrivilege())
-    {
-        fwprintf(stderr, L"[!] Failed to enable SeDebugPrivilege\n");
-        return 1;
-    }
+    // Try to enable SeDebugPrivilege (needed for OpenProcess(PROCESS_INJECT_ACCESS)
+    // on some systems). Non-fatal — we'll try with reduced access rights if it fails.
+    EnableDebugPrivilege();
 
     if (g_kill_mode)
     {
@@ -1344,7 +1348,7 @@ int wmain(int argc, WCHAR **argv)
             return 1;
         }
 
-        HANDLE hProc = OpenProcess(PROCESS_ALL_ACCESS, FALSE, g_target_pid);
+        HANDLE hProc = OpenProcess(PROCESS_INJECT_ACCESS, FALSE, g_target_pid);
         if (!hProc)
         {
             fwprintf(stderr, L"[!] Cannot open PID %lu (error %lu)\n",
