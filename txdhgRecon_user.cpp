@@ -263,11 +263,13 @@ static PROC GetIATEntryAddress(HMODULE hModule, LPCSTR targetModuleName, LPCSTR 
 
             if (lstrcmpiA((const char*)importByName->Name, targetFuncName) == 0)
             {
+                DebugLogDword(L"IAT_SLOT_FOUND", (DWORD)&firstThunk[i]);
                 return (PROC)&firstThunk[i];
             }
             i++;
         }
     }
+    DebugLogStr(L"IAT_FUNC_MISS", targetFuncName);
     return NULL;
 }
 
@@ -277,12 +279,15 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
     if (!hModule || !targetModule || !targetFunc || !pHook || !ppOriginal)
         return FALSE;
 
+    WCHAR modNameBuf[MAX_PATH] = { 0 };
+    GetModuleFileNameW(hModule, modNameBuf, MAX_PATH);
+
     EnterCriticalSection(&g_iatHookCriticalSection);
-    
+
     PROC pIATSlot = (PROC)GetIATEntryAddress(hModule, targetModule, targetFunc);
     if (!pIATSlot)
     {
-        // DebugLogStr(L"IAT_MISS", targetFunc); // Too noisy
+        DebugLogStr(L"IAT_MODULE_MISS", modNameBuf);
         LeaveCriticalSection(&g_iatHookCriticalSection);
         return FALSE;
     }
@@ -290,6 +295,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
     DWORD oldProtect = 0;
     if (!VirtualProtect(pIATSlot, sizeof(PROC), PAGE_READWRITE, &oldProtect))
     {
+        DebugLogStr(L"IAT_VP_FAIL", modNameBuf);
         LeaveCriticalSection(&g_iatHookCriticalSection);
         return FALSE;
     }
@@ -302,6 +308,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
     if (!WriteProcessMemory(GetCurrentProcess(), pIATSlot, &pHook, sizeof(PROC), &written))
     {
         VirtualProtect(pIATSlot, sizeof(PROC), oldProtect, &oldProtect);
+        DebugLogStr(L"IAT_WPM_FAIL", modNameBuf);
         LeaveCriticalSection(&g_iatHookCriticalSection);
         return FALSE;
     }
@@ -322,6 +329,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         g_iatHookList = entry;
     }
 
+    DebugLogStr(L"IAT_PATCHED", modNameBuf);
     LeaveCriticalSection(&g_iatHookCriticalSection);
     return TRUE;
 }
@@ -659,6 +667,7 @@ static BOOL HookIATInAllModules(DWORD groups)
     PLIST_ENTRY head = &ldr->InLoadOrderModuleList;
     PLIST_ENTRY flink = head->Flink;
 
+    int modCount = 0;
     while (flink && flink != head)
     {
         Ptxdhg_LDR_DATA_TABLE_ENTRY entry = (Ptxdhg_LDR_DATA_TABLE_ENTRY)flink;
@@ -669,12 +678,13 @@ static BOOL HookIATInAllModules(DWORD groups)
             HMODULE hMod = (HMODULE)entry->DllBase;
             if (hMod)
             {
-                // Optional: Log module name
-                // WCHAR modName[MAX_PATH] = { 0 };
-                // GetModuleFileNameW(hMod, modName, MAX_PATH);
-                // DebugLogStr(L"PATCHING_MODULE", modName);
-                
+                WCHAR modName[MAX_PATH] = { 0 };
+                GetModuleFileNameW(hMod, modName, MAX_PATH);
+                const wchar_t* slash = txdhg_wcsrchr(modName, L'\\');
+                const wchar_t* baseName = slash ? slash + 1 : modName;
+                DebugLogStr(L"PATCHING_MOD", baseName);
                 HookIATInSingleModule(hMod, groups);
+                modCount++;
             }
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
@@ -684,6 +694,7 @@ static BOOL HookIATInAllModules(DWORD groups)
 
         flink = next;
     }
+    DebugLogDword(L"MODULES_PATCHED", modCount);
     return TRUE;
 }
 
@@ -712,6 +723,8 @@ static BOOL WINAPI HookedGetVolumeInformationW(
     LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
     LPDWORD lpFileSystemFlags, LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
 {
+    OutputDebugStringW(L"[HOOK] HookedGetVolumeInformationW CALLED\r\n");
+
     BOOL result = g_realGetVolumeInformationW ?
         g_realGetVolumeInformationW(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
             lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
@@ -1017,6 +1030,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         InitializeCriticalSection(&g_iatHookCriticalSection);
 
         DebugLogStr(L"DLLMAIN", L"ATTACH_START");
+        DebugLogDword(L"DLL_PID", GetCurrentProcessId());
 
         // 1. Read HWID Data
         ReadHwidSharedMemory();
