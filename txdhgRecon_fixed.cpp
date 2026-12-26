@@ -75,6 +75,36 @@ wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 }
 
 // ============================================================
+// Debug logging to %TEMP%\txdhg_debug.log
+// ============================================================
+
+static void DebugLogA(const char* msg)
+{
+    char path[MAX_PATH] = { 0 };
+    GetTempPathA(MAX_PATH, path);
+    lstrcatA(path, "txdhg_debug.log");
+
+    HANDLE hFile = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        SetFilePointer(hFile, 0, NULL, FILE_END);
+        DWORD written = 0;
+        WriteFile(hFile, msg, (DWORD)lstrlenA(msg), &written, NULL);
+        char eol[] = "\r\n";
+        WriteFile(hFile, eol, 2, &written, NULL);
+        CloseHandle(hFile);
+    }
+}
+
+static void DebugLogFmt(const char* fmt, DWORD val)
+{
+    char buf[256] = { 0 };
+    wsprintfA(buf, fmt, val);
+    DebugLogA(buf);
+}
+
+// ============================================================
 // Export macro for host process to call via GetProcAddress
 // ============================================================
 
@@ -218,13 +248,17 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         PROC pIATSlot = (PROC)GetIATEntryAddress(hModule, targetModule, targetFunc);
         if (!pIATSlot)
         {
+            DebugLogFmt("HookIATFunction: FAILED to find %s!%s in host IAT", targetModule, targetFunc);
             LeaveCriticalSection(&g_iatHookCriticalSection);
             return FALSE;
         }
 
+        DebugLogFmt("HookIATFunction: found %s!%s at IAT slot %p", targetModule, targetFunc, pIATSlot);
+
         DWORD oldProtect = 0;
         if (!VirtualProtect(pIATSlot, sizeof(PROC), PAGE_READWRITE, &oldProtect))
         {
+            DebugLogA("HookIATFunction: VirtualProtect failed");
             LeaveCriticalSection(&g_iatHookCriticalSection);
             return FALSE;
         }
@@ -232,12 +266,22 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         PROC original = *(PROC*)pIATSlot;
         *ppOriginal = original;
 
+        DebugLogFmt("HookIATFunction: original=%p, hook=%p", original, pHook);
+
         // Write the hook
         SIZE_T written = 0;
-        WriteProcessMemory(GetCurrentProcess(), pIATSlot, &pHook, sizeof(PROC), &written);
+        if (!WriteProcessMemory(GetCurrentProcess(), pIATSlot, &pHook, sizeof(PROC), &written))
+        {
+            DebugLogA("HookIATFunction: WriteProcessMemory failed");
+            VirtualProtect(pIATSlot, sizeof(PROC), oldProtect, &oldProtect);
+            LeaveCriticalSection(&g_iatHookCriticalSection);
+            return FALSE;
+        }
 
         VirtualProtect(pIATSlot, sizeof(PROC), oldProtect, &oldProtect);
         FlushInstructionCache(GetCurrentProcess(), pIATSlot, sizeof(PROC));
+
+        DebugLogFmt("HookIATFunction: SUCCESS hooked %s!%s", targetModule, targetFunc);
 
         // Track this hook for cleanup
         PIAT_HOOK_ENTRY entry = (PIAT_HOOK_ENTRY)HeapAlloc(GetProcessHeap(), 0, sizeof(IAT_HOOK_ENTRY));
@@ -834,11 +878,14 @@ static BOOL WalkPEBForTarget(void)
 
 static void ReadHwidSharedMemory(void)
 {
+    DebugLogA("ReadHwidSharedMemory: start");
+
     for (int i = 0; i < HWID_SHARED_NAMES_COUNT; i++)
     {
         HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, g_hwidSharedNames[i]);
         if (!hMap)
         {
+            DebugLogA("ReadHwidSharedMemory: OpenFileMappingW failed");
             continue;
         }
 
@@ -846,9 +893,12 @@ static void ReadHwidSharedMemory(void)
             hMap, FILE_MAP_READ, 0, 0, sizeof(HWID_SHARED_MEM));
         if (!pHwid)
         {
+            DebugLogA("ReadHwidSharedMemory: MapViewOfFile failed");
             CloseHandle(hMap);
             continue;
         }
+
+        DebugLogFmt("ReadHwidSharedMemory: Magic=0x%08X (expected 0x55465852)", pHwid->Magic);
 
         // Validate magic number before trusting the spoofed data
         if (pHwid->Magic == 0x55465852)
@@ -857,6 +907,11 @@ static void ReadHwidSharedMemory(void)
             memcpy(&g_cachedHwid, pHwid, sizeof(HWID_SHARED_MEM));
             g_hwidCached = TRUE;
             LeaveCriticalSection(&g_hwidCriticalSection);
+            DebugLogA("ReadHwidSharedMemory: data copied, g_hwidCached = TRUE");
+        }
+        else
+        {
+            DebugLogA("ReadHwidSharedMemory: magic mismatch, skipping");
         }
 
         UnmapViewOfFile(pHwid);
@@ -865,6 +920,8 @@ static void ReadHwidSharedMemory(void)
         if (g_hwidCached)
             break;  // Found valid spoofed data — stop searching
     }
+
+    DebugLogFmt("ReadHwidSharedMemory: done, g_hwidCached=%d", g_hwidCached ? 1 : 0);
 }
 
 // ============================================================
@@ -939,6 +996,8 @@ static BOOL WINAPI HookedGetVolumeInformationW(
     LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
     LPDWORD lpFileSystemFlags, LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
 {
+    DebugLogA("HookedGetVolumeInformationW: CALLED");
+
     // Let the real API handle everything except volume serial
     BOOL result = g_realGetVolumeInformationW ?
         g_realGetVolumeInformationW(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
@@ -948,8 +1007,14 @@ static BOOL WINAPI HookedGetVolumeInformationW(
             lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
             lpFileSystemNameBuffer, nFileSystemNameSize);
 
+    DebugLogFmt("HookedGetVolumeInformationW: g_hwidCached=%d, Volume_Serial=0x%08X",
+                g_hwidCached ? 1 : 0, g_cachedHwid.Volume_Serial);
+
     if (g_hwidCached && lpVolumeSerialNumber)
         *lpVolumeSerialNumber = g_cachedHwid.Volume_Serial;
+
+    DebugLogFmt("HookedGetVolumeInformationW: returning serial=0x%08X",
+                lpVolumeSerialNumber ? *lpVolumeSerialNumber : 0);
 
     return result;
 }
@@ -1504,6 +1569,8 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
     if (!hHostModule)
         hHostModule = GetModuleHandleW(NULL); // the host EXE
 
+    DebugLogFmt("HookHostAPIsByGroups: hHostModule=%p, groups=0x%08X", hHostModule, groups);
+
     BOOL ok = TRUE;
 
     if (groups & HOOK_VOLUME)
@@ -1585,6 +1652,7 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
 {
     // Decide which hook groups to enable for this target
     g_hookGroups = DetermineHookGroups();
+    DebugLogFmt("InitializePayload: g_hookGroups=0x%08X", g_hookGroups);
 
     // Read HWID shared memory from target application
     ReadHwidSharedMemory();
