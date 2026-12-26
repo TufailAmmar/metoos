@@ -80,11 +80,7 @@ wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 
 static void DebugLogA(const char* msg)
 {
-    char path[MAX_PATH] = { 0 };
-    GetTempPathA(MAX_PATH, path);
-    lstrcatA(path, "txdhg_debug.log");
-
-    HANDLE hFile = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE hFile = CreateFileA("C:\\txdhg_debug.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile != INVALID_HANDLE_VALUE)
     {
