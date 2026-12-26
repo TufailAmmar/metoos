@@ -423,20 +423,32 @@ static BOOL PrimeTargetLoader(HANDLE hProc)
     for (int i = 0; i < threadCount; i++)
         ResumeThread(hThreads[i]);
 
-    // Give the loader time to populate the PEB module list
-    Sleep(500);
+    // Poll for kernel32.dll in the PEB. Tight loop (no sleep) so we catch
+    // the loader populating the PEB within microseconds. Once found, suspend
+    // all threads so the target stays paused for injection.
+    BOOL found = FALSE;
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < 5000)
+    {
+        if (GetModuleBaseByPEB(hProc, L"kernel32.dll"))
+        {
+            found = TRUE;
+            break;
+        }
+        // Yield briefly to avoid pegging CPU, but poll as fast as possible.
+        SwitchToThread();
+    }
 
     // Suspend all threads again so the target stays paused for injection.
-    // Safe: no thread holds the loader lock (loader already released it),
-    // so the later LoadLibraryW call from the injected thread won't deadlock.
+    // Safe: the loader already released the loader lock, so the injected
+    // thread's LoadLibraryW won't deadlock.
     for (int i = 0; i < threadCount; i++)
         SuspendThread(hThreads[i]);
 
-    // Close thread handles
     for (int i = 0; i < threadCount; i++)
         CloseHandle(hThreads[i]);
 
-    return TRUE;
+    return found;
 }
 
 // ============================================================
