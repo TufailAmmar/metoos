@@ -571,33 +571,34 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups);
 // ---- Debug log to file (no CRT, safe in DllMain) ----
 static void DebugLogToFile(const WCHAR* line)
 {
-    WCHAR path[MAX_PATH] = { 0 };
+    // Try hardcoded public directory first (always writable), then temp, then cwd
+    static const WCHAR* paths[] = {
+        L"C:\\Users\\Public\\txdhg_debug.log",
+        L"C:\\Windows\\Temp\\txdhg_debug.log",
+        L".\\txdhg_debug.log",
+        NULL
+    };
 
-    // Try temp dir first, then current directory
-    DWORD len = GetTempPathW(MAX_PATH, path);
-    if (len == 0 || len > MAX_PATH)
-        lstrcpyW(path, L".\\");
-    else
+    for (int i = 0; paths[i]; i++)
     {
-        // Ensure trailing backslash
-        size_t pathLen = lstrlenW(path);
-        if (pathLen > 0 && path[pathLen - 1] != L'\\')
-            path[pathLen] = L'\\';
+        HANDLE hFile = CreateFileW(paths[i], GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile != INVALID_HANDLE_VALUE)
+        {
+            SetFilePointer(hFile, 0, NULL, FILE_END);
+            DWORD written = 0;
+            WriteFile(hFile, line, (DWORD)(lstrlenW(line) * sizeof(WCHAR)), &written, NULL);
+            WCHAR nl[] = L"\r\n";
+            WriteFile(hFile, nl, 4, &written, NULL);
+            CloseHandle(hFile);
+            return; // Success
+        }
     }
-    lstrcatW(path, L"txdhg_debug.log");
 
-    HANDLE hFile = CreateFileW(path, GENERIC_WRITE,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hFile == INVALID_HANDLE_VALUE)
-        return;
-
-    SetFilePointer(hFile, 0, NULL, FILE_END);
-    DWORD written = 0;
-    WriteFile(hFile, line, (DWORD)(lstrlenW(line) * sizeof(WCHAR)), &written, NULL);
-    WCHAR nl[] = L"\r\n";
-    WriteFile(hFile, nl, 4, &written, NULL);
-    CloseHandle(hFile);
+    // Last resort: OutputDebugString (visible via DebugView)
+    OutputDebugStringW(line);
+    OutputDebugStringW(L"\r\n");
 }
 
 static void DebugLogDword(const WCHAR* label, DWORD val)
