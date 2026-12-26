@@ -79,36 +79,43 @@ wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 // ============================================================
 static void DiagLogA(LPCSTR msg, DWORD val)
 {
-    WCHAR tempDir[MAX_PATH] = { 0 };
-    DWORD tlen = GetTempPathW(MAX_PATH, tempDir);
-    if (tlen == 0 || tlen > MAX_PATH) return;
+    // Use ANSI APIs + well-known writable paths for maximum reliability
+    CHAR tempDir[MAX_PATH] = { 0 };
+    DWORD tlen = GetTempPathA(MAX_PATH, tempDir);
+    BOOL triedPublic = FALSE;
 
-    WCHAR tempPath[MAX_PATH] = { 0 };
-    if (wsprintfW(tempPath, L"%ls\\txdhg_diag.txt", tempDir) <= 0) return;
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        CHAR tempPath[MAX_PATH] = { 0 };
+        if (!triedPublic && tlen > 0 && tlen <= MAX_PATH)
+            wsprintfA(tempPath, "%s\\txdhg_diag.txt", tempDir);
+        else
+        {
+            triedPublic = TRUE;
+            wsprintfA(tempPath, "C:\\Users\\Public\\txdhg_diag.txt");
+        }
 
-    HANDLE h = CreateFileW(tempPath, GENERIC_WRITE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE)
-    {
-        h = CreateFileA("txdhg_diag.txt", GENERIC_WRITE,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h == INVALID_HANDLE_VALUE) return;
+        HANDLE h = CreateFileA(tempPath, GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            SetFilePointer(h, 0, NULL, FILE_END);
+            DWORD written = 0;
+            WriteFile(h, msg, lstrlenA(msg), &written, NULL);
+            char hex[16];
+            for (int i = 7; i >= 0; i--)
+            {
+                BYTE nib = (BYTE)((val >> (i * 4)) & 0xF);
+                hex[7 - i] = (char)(nib < 10 ? '0' + nib : 'A' + nib - 10);
+            }
+            hex[8] = '\r';
+            hex[9] = '\n';
+            WriteFile(h, hex, 10, &written, NULL);
+            CloseHandle(h);
+            return;
+        }
     }
-    SetFilePointer(h, 0, NULL, FILE_END);
-    DWORD written = 0;
-    WriteFile(h, msg, lstrlenA(msg), &written, NULL);
-    char hex[16];
-    for (int i = 7; i >= 0; i--)
-    {
-        BYTE nib = (BYTE)((val >> (i * 4)) & 0xF);
-        hex[7 - i] = (char)(nib < 10 ? '0' + nib : 'A' + nib - 10);
-    }
-    hex[8] = '\r';
-    hex[9] = '\n';
-    WriteFile(h, hex, 10, &written, NULL);
-    CloseHandle(h);
 }
 
 // ============================================================
