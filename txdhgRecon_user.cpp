@@ -48,27 +48,6 @@ int __cdecl memcmp(const void* s1, const void* s2, size_t n)
     return 0;
 }
 
-size_t __cdecl wcslen(const wchar_t* str)
-{
-    const wchar_t* s = str;
-    while (*s) s++;
-    return (size_t)(s - str);
-}
-
-wchar_t* __cdecl wcscpy(wchar_t* dest, const wchar_t* src)
-{
-    wchar_t* d = dest;
-    while ((*d++ = *src++) != 0);
-    return dest;
-}
-
-wchar_t* __cdecl wcscat(wchar_t* dest, const wchar_t* src)
-{
-    wchar_t* d = dest;
-    while (*d) d++;
-    while ((*d++ = *src++) != 0);
-    return dest;
-}
 
 
 char* __cdecl txdhg_strstr(const char* haystack, const char* needle)
@@ -196,7 +175,7 @@ static void DebugLogToFile(const WCHAR* line)
         {
             SetFilePointer(hFile, 0, NULL, FILE_END);
             DWORD written = 0;
-            WriteFile(hFile, line, (DWORD)(wcslen(line) * sizeof(WCHAR)), &written, NULL);
+            WriteFile(hFile, line, (DWORD)(lstrlenW(line) * sizeof(WCHAR)), &written, NULL);
             WCHAR nl[] = L"\r\n";
             WriteFile(hFile, nl, 4, &written, NULL);
             CloseHandle(hFile);
@@ -208,10 +187,10 @@ static void DebugLogToFile(const WCHAR* line)
 static void DebugLogDword(const WCHAR* label, DWORD val)
 {
     WCHAR buf[128];
-    size_t labelLen = label ? wcslen(label) : 0;
+    size_t labelLen = label ? lstrlenW(label) : 0;
     if (labelLen + 12 >= 120) return;
     
-    if (label) wcscpy(buf, label);
+    if (label) lstrcpyW(buf, label);
     buf[labelLen] = L'=';
     
     // Manual hex conversion to avoid wsprintf
@@ -227,15 +206,15 @@ static void DebugLogDword(const WCHAR* label, DWORD val)
 static void DebugLogStr(const WCHAR* label, const WCHAR* msg)
 {
     WCHAR buf[512];
-    size_t labelLen = label ? wcslen(label) : 0;
+    size_t labelLen = label ? lstrlenW(label) : 0;
     const WCHAR* m = msg ? msg : L"(null)";
-    size_t msgLen = wcslen(m);
+    size_t msgLen = lstrlenW(m);
 
     if (labelLen + msgLen + 2 >= 510) return;
 
-    if (label) wcscpy(buf, label);
+    if (label) lstrcpyW(buf, label);
     buf[labelLen] = L'=';
-    wcscat(buf + labelLen + 1, m);
+    lstrcatW(buf + labelLen + 1, m);
     DebugLogToFile(buf);
 }
 
@@ -766,7 +745,7 @@ static BOOL WINAPI HookedGetComputerNameExW(
     
     if (!source || !source[0]) source = g_cachedHwid.Host_Name_1;
 
-    size_t sourceLen = wcslen(source);
+    size_t sourceLen = lstrlenW(source);
     if (!lpBuffer)
     {
         *lpnSize = (DWORD)(sourceLen + 1);
@@ -780,7 +759,7 @@ static BOOL WINAPI HookedGetComputerNameExW(
         return FALSE;
     }
 
-    wcscpy(lpBuffer, source);
+    lstrcpyW(lpBuffer, source);
     *lpnSize = (DWORD)sourceLen;
     return TRUE;
 }
@@ -831,7 +810,7 @@ static ULONG WINAPI HookedGetAdaptersAddresses(
 
     // Parse MAC from cached string (00:11:22:33:44:55)
     const WCHAR* macStr = g_cachedHwid.MAC_Address;
-    if (macStr && wcslen(macStr) >= 17)
+    if (macStr && lstrlenW(macStr) >= 17)
     {
         for (int i = 0; i < 6; i++)
         {
@@ -877,7 +856,7 @@ static BOOL WINAPI HookedDeviceIoControl(
             pDesc->Version = sizeof(STORAGE_DEVICE_DESCRIPTOR);
             pDesc->Size = sizeof(STORAGE_DEVICE_DESCRIPTOR);
 
-            size_t serialLen = wcslen(g_cachedHwid.Disk_Serial);
+            size_t serialLen = lstrlenW(g_cachedHwid.Disk_Serial);
             if (serialLen > 0 && nOutBufferSize > sizeof(STORAGE_DEVICE_DESCRIPTOR) + serialLen * 2)
             {
                 pDesc->SerialNumberOffset = (ULONG)sizeof(STORAGE_DEVICE_DESCRIPTOR);
@@ -912,7 +891,7 @@ static UINT WINAPI HookedGetSystemFirmwareTable(
         const WCHAR* uuid = g_cachedHwid.SMBIOS_UUID;
         if (uuid && uuid[0])
         {
-            size_t uuidBytes = wcslen(uuid) * sizeof(WCHAR);
+            size_t uuidBytes = lstrlenW(uuid) * sizeof(WCHAR);
             if (uuidBytes <= BufferSize)
             {
                 memcpy(pFirmwareTableBuffer, uuid, uuidBytes);
@@ -970,7 +949,7 @@ static LONG WINAPI HookedRegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWOR
 
     if (spoofValue && spoofValue[0])
     {
-        size_t valueBytes = wcslen(spoofValue) * sizeof(WCHAR);
+        size_t valueBytes = lstrlenW(spoofValue) * sizeof(WCHAR);
         if (lpData && *lpcbData >= (DWORD)(valueBytes + sizeof(WCHAR)))
         {
             memcpy(lpData, spoofValue, valueBytes + sizeof(WCHAR));
