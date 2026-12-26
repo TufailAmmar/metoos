@@ -555,6 +555,8 @@ static char* DetectHardwareIdSpoof(void* context, int reserved, DWORD* input, DW
 static int  __stdcall CopyRuntimeString(int a1, void* a2, size_t* a3);
 static int  __stdcall ReplacementHook(int a1, int a2, wchar_t* a3, int a4, int a5, int a6);
 static void ReadHwidSharedMemory(void);
+static DWORD DetermineHookGroups(void);
+static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups);
 
 // --- CPUID trap (CpuidTrap.cpp) ---------------------------------
 // Links the shared HWID cache to the CPUID trapper and installs/removes it.
