@@ -17,6 +17,11 @@
 #error "This DLL is x86-only. Build targeting Win32 (x86)."
 #endif
 
+// Force the DLL entry point to DllMain so the loader calls our
+// initialization routine. Some linker configurations ignore /ENTRY:,
+// so the pragma is the authoritative directive.
+#pragma comment(linker, "/ENTRY:DllMain")
+
 // ============================================================
 // Minimal CRT replacements — avoids libcmt.lib dependency.
 // Some are called by compiler-generated code (struct zero-init -> memset,
