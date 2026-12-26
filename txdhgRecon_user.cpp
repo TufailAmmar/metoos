@@ -475,17 +475,27 @@ static BYTE ParseHexByte(LPCWSTR hex)
 // ============================================================
 static void ReadHwidSharedMemory(void)
 {
+    DebugLogStr(L"HWID_SCAN", L"Starting Search...");
+
     for (int i = 0; i < HWID_SHARED_NAMES_COUNT; i++)
     {
         HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, g_hwidSharedNames[i]);
-        if (!hMap) continue;
+
+        if (!hMap)
+        {
+            DebugLogStr(L"HWID_MISS_MAP", g_hwidSharedNames[i]);
+            continue;
+        }
 
         PHWID_SHARED_MEM pHwid = (PHWID_SHARED_MEM)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(HWID_SHARED_MEM));
         if (!pHwid)
         {
+            DebugLogStr(L"HWID_MISS_VIEW", g_hwidSharedNames[i]);
             CloseHandle(hMap);
             continue;
         }
+
+        DebugLogDword(L"HWID_MAGIC_FOUND", pHwid->Magic);
 
         if (pHwid->Magic == 0x55465852)
         {
@@ -493,7 +503,13 @@ static void ReadHwidSharedMemory(void)
             memcpy(&g_cachedHwid, pHwid, sizeof(HWID_SHARED_MEM));
             g_hwidCached = TRUE;
             LeaveCriticalSection(&g_hwidCriticalSection);
-            DebugLogStr(L"HWID_LOADED_FROM", g_hwidSharedNames[i]);
+
+            DebugLogStr(L"HWID_SUCCESS", g_hwidSharedNames[i]);
+            DebugLogDword(L"HWID_VOL_SERIAL", g_cachedHwid.Volume_Serial);
+        }
+        else
+        {
+            DebugLogStr(L"HWID_BAD_MAGIC", g_hwidSharedNames[i]);
         }
 
         UnmapViewOfFile(pHwid);
@@ -689,6 +705,8 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
 // Hooked Implementations
 // ============================================================
 
+// FORCE MODE: hardcode spoof 0x12345678 to prove hook mechanism works.
+// When confirmed working, revert to reading g_cachedHwid.Volume_Serial.
 static BOOL WINAPI HookedGetVolumeInformationW(
     LPCWSTR lpRootPathName, LPWSTR lpVolumeNameBuffer, DWORD nVolumeNameSize,
     LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
@@ -702,9 +720,11 @@ static BOOL WINAPI HookedGetVolumeInformationW(
             lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
             lpFileSystemNameBuffer, nFileSystemNameSize);
 
-    if (g_hwidCached && lpVolumeSerialNumber)
+    // FORCE SPOOF THE SERIAL NUMBER
+    if (lpVolumeSerialNumber)
     {
-        *lpVolumeSerialNumber = g_cachedHwid.Volume_Serial;
+        *lpVolumeSerialNumber = 0x12345678;
+        OutputDebugStringW(L"[HOOK] VolumeSerial Spoofed to 0x12345678\r\n");
         DebugLogDword(L"SPOOF_VOL_SERIAL", *lpVolumeSerialNumber);
     }
     return result;
@@ -1006,6 +1026,8 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         
         // 3. Install Hooks Synchronously
         HookHostAPIsByGroups(NULL, g_hookGroups);
+
+        DebugLogDword(L"FINAL_HOOK_GROUPS", g_hookGroups);
 
         DebugLogStr(L"DLLMAIN", L"ATTACH_COMPLETE");
         return TRUE;
