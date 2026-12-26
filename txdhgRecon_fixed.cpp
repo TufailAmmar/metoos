@@ -850,8 +850,20 @@ static void ReadHwidSharedMemory(void)
             continue;
         }
 
+        // Validate magic number before trusting the spoofed data
+        if (pHwid->Magic == 0x55465852)
+        {
+            EnterCriticalSection(&g_hwidCriticalSection);
+            memcpy(&g_cachedHwid, pHwid, sizeof(HWID_SHARED_MEM));
+            g_hwidCached = TRUE;
+            LeaveCriticalSection(&g_hwidCriticalSection);
+        }
+
         UnmapViewOfFile(pHwid);
         CloseHandle(hMap);
+
+        if (g_hwidCached)
+            break;  // Found valid spoofed data — stop searching
     }
 }
 
