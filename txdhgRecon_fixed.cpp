@@ -75,6 +75,30 @@ wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 }
 
 // ============================================================
+// Temporary diagnostics (writes txdhg_diag.txt in CWD) — REMOVE AFTER DEBUG
+// ============================================================
+static void DiagLogA(LPCSTR msg, DWORD val)
+{
+    HANDLE h = CreateFileA("txdhg_diag.txt", FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(h, 0, NULL, FILE_END);
+    DWORD written = 0;
+    WriteFile(h, msg, lstrlenA(msg), &written, NULL);
+    char hex[16];
+    for (int i = 7; i >= 0; i--)
+    {
+        BYTE nib = (BYTE)((val >> (i * 4)) & 0xF);
+        hex[7 - i] = (char)(nib < 10 ? '0' + nib : 'A' + nib - 10);
+    }
+    hex[8] = '\r';
+    hex[9] = '\n';
+    WriteFile(h, hex, 10, &written, NULL);
+    CloseHandle(h);
+}
+
+// ============================================================
 // Export macro for host process to call via GetProcAddress
 // ============================================================
 
@@ -944,6 +968,8 @@ static BOOL WINAPI HookedGetVolumeInformationW(
     LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
     LPDWORD lpFileSystemFlags, LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
 {
+    DiagLogA("VOL_W_ENTER", 0);
+
     // Let the real API handle everything except volume serial
     BOOL result = g_realGetVolumeInformationW ?
         g_realGetVolumeInformationW(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
@@ -1510,13 +1536,17 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
     if (!hHostModule)
         hHostModule = GetModuleHandleW(NULL); // the host EXE
 
+    DiagLogA("HOOK_GROUPS", groups);
+
     BOOL ok = TRUE;
 
     if (groups & HOOK_VOLUME)
     {
-        ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetVolumeInformationW",
+        BOOL okVolumeW = HookIATFunction(hHostModule, "kernel32.dll", "GetVolumeInformationW",
                               (PROC)HookedGetVolumeInformationW,
                               (PROC*)&g_realGetVolumeInformationW);
+        DiagLogA("IAT_VOL_W", okVolumeW ? 1 : 0);
+        ok &= okVolumeW;
         ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetVolumeInformationA",
                               (PROC)HookedGetVolumeInformationA,
                               (PROC*)&g_realGetVolumeInformationA);
@@ -1592,6 +1622,7 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
     // Decide which hook groups to enable for this target
     g_hookGroups = DetermineHookGroups();
     ReadHwidSharedMemory();
+    DiagLogA("HWID_CACHED", g_hwidCached ? 1 : 0);
 
     // Link the HWID cache to the CPUID trapper and install the CPUID trap
     // (only if HOOK_CPUID is enabled — this is the highest-detection component)
