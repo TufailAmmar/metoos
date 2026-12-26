@@ -75,50 +75,6 @@ wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
 }
 
 // ============================================================
-// Temporary diagnostics (writes txdhg_diag.txt in CWD) — REMOVE AFTER DEBUG
-// ============================================================
-static void DiagLogA(LPCSTR msg, DWORD val)
-{
-    // Use ANSI APIs + well-known writable paths for maximum reliability
-    CHAR tempDir[MAX_PATH] = { 0 };
-    DWORD tlen = GetTempPathA(MAX_PATH, tempDir);
-    BOOL triedPublic = FALSE;
-
-    for (int attempt = 0; attempt < 2; attempt++)
-    {
-        CHAR tempPath[MAX_PATH] = { 0 };
-        if (!triedPublic && tlen > 0 && tlen <= MAX_PATH)
-            wsprintfA(tempPath, "%s\\txdhg_diag.txt", tempDir);
-        else
-        {
-            triedPublic = TRUE;
-            wsprintfA(tempPath, "C:\\Users\\Public\\txdhg_diag.txt");
-        }
-
-        HANDLE h = CreateFileA(tempPath, GENERIC_WRITE,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h != INVALID_HANDLE_VALUE)
-        {
-            SetFilePointer(h, 0, NULL, FILE_END);
-            DWORD written = 0;
-            WriteFile(h, msg, lstrlenA(msg), &written, NULL);
-            char hex[16];
-            for (int i = 7; i >= 0; i--)
-            {
-                BYTE nib = (BYTE)((val >> (i * 4)) & 0xF);
-                hex[7 - i] = (char)(nib < 10 ? '0' + nib : 'A' + nib - 10);
-            }
-            hex[8] = '\r';
-            hex[9] = '\n';
-            WriteFile(h, hex, 10, &written, NULL);
-            CloseHandle(h);
-            return;
-        }
-    }
-}
-
-// ============================================================
 // Export macro for host process to call via GetProcAddress
 // ============================================================
 
@@ -620,28 +576,15 @@ extern "C" {
 }
 
 // ============================================================
-// DllEntryPoint — minimal work only
+// DllMain — minimal work only
 // ============================================================
 
-extern "C" BOOL WINAPI DllEntryPoint(HINSTANCE hInstance, DWORD dwReason, LPVOID lpReserved)
+extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpReserved)
 {
     switch (dwReason)
     {
     case DLL_PROCESS_ATTACH:
     {
-        // Direct, minimal file write to confirm DllEntryPoint runs at all
-        {
-            DWORD dw = 0;
-            HANDLE h = CreateFileA("C:\\Users\\Public\\txdhg_attach.txt",
-                                   GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                   NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-            if (h != INVALID_HANDLE_VALUE)
-            {
-                WriteFile(h, "attach", 6, &dw, NULL);
-                CloseHandle(h);
-            }
-        }
-        DiagLogA("DLL_ATTACH", 0);
         DisableThreadLibraryCalls(hInstance);
         g_moduleHandle = hInstance;
 
@@ -708,7 +651,6 @@ extern "C" BOOL WINAPI DllEntryPoint(HINSTANCE hInstance, DWORD dwReason, LPVOID
 
 static DWORD WINAPI PayloadWorkerThread(LPVOID lpParam)
 {
-    DiagLogA("WORKER_START", 0);
     HMODULE hInst = (HMODULE)lpParam;
     InitializePayload(hInst, 0, 0);
     return 0;
@@ -1002,8 +944,6 @@ static BOOL WINAPI HookedGetVolumeInformationW(
     LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
     LPDWORD lpFileSystemFlags, LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
 {
-    DiagLogA("VOL_W_ENTER", 0);
-
     // Let the real API handle everything except volume serial
     BOOL result = g_realGetVolumeInformationW ?
         g_realGetVolumeInformationW(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
@@ -1570,8 +1510,6 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
     if (!hHostModule)
         hHostModule = GetModuleHandleW(NULL); // the host EXE
 
-    DiagLogA("HOOK_GROUPS", groups);
-
     BOOL ok = TRUE;
 
     if (groups & HOOK_VOLUME)
@@ -1579,7 +1517,6 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
         BOOL okVolumeW = HookIATFunction(hHostModule, "kernel32.dll", "GetVolumeInformationW",
                               (PROC)HookedGetVolumeInformationW,
                               (PROC*)&g_realGetVolumeInformationW);
-        DiagLogA("IAT_VOL_W", okVolumeW ? 1 : 0);
         ok &= okVolumeW;
         ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetVolumeInformationA",
                               (PROC)HookedGetVolumeInformationA,
@@ -1656,7 +1593,6 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
     // Decide which hook groups to enable for this target
     g_hookGroups = DetermineHookGroups();
     ReadHwidSharedMemory();
-    DiagLogA("HWID_CACHED", g_hwidCached ? 1 : 0);
 
     // Link the HWID cache to the CPUID trapper and install the CPUID trap
     // (only if HOOK_CPUID is enabled — this is the highest-detection component)
