@@ -609,8 +609,22 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         g_hookGroups = DetermineHookGroups();
         HookHostAPIsByGroups(NULL, g_hookGroups);
 
+        // Create + signal the sync event BEFORE LoadLibraryW returns to the
+        // injector, so Writer's OpenEvent poll succeeds immediately and the
+        // target is only resumed after hooks are installed (fixes the async
+        // race where the target's main thread ran before hooks were ready).
+        {
+            DWORD current_pid = GetCurrentProcessId();
+            wchar_t evtName[MAX_PATH];
+            wsprintfW(evtName,
+                      L"Global\\MS_EVT_SYNC_%08lx", current_pid ^ XOR_KEY);
+            g_globalSyncEvent = CreateEventW(NULL, TRUE, FALSE, evtName);
+            if (g_globalSyncEvent)
+                SetEvent(g_globalSyncEvent);
+        }
+
         // Create worker thread for the remaining heavy init
-        // (CPUID trap, events, trampoline, VEH, etc.) — these do not
+        // (CPUID trap, trampoline, VEH, etc.) — these do not
         // affect hook interception and can run asynchronously.
         HANDLE hWorker = CreateThread(NULL, 0, PayloadWorkerThread, hInstance, 0, NULL);
         if (hWorker)
@@ -1521,81 +1535,126 @@ static HRESULT WINAPI HookedCoCreateInstance(
 // Hook HWID APIs in the host process module, gated by group bitmask
 // ============================================================
 
-static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
+// Hook all enabled HWID APIs into one module's IAT.
+static BOOL HookIATInSingleModule(HMODULE hModule, DWORD groups)
 {
-    if (!hHostModule)
-        hHostModule = GetModuleHandleW(NULL); // the host EXE
-
     BOOL ok = TRUE;
 
     if (groups & HOOK_VOLUME)
     {
-        BOOL okVolumeW = HookIATFunction(hHostModule, "kernel32.dll", "GetVolumeInformationW",
+        ok &= HookIATFunction(hModule, "kernel32.dll", "GetVolumeInformationW",
                               (PROC)HookedGetVolumeInformationW,
                               (PROC*)&g_realGetVolumeInformationW);
-        ok &= okVolumeW;
-        ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetVolumeInformationA",
+        ok &= HookIATFunction(hModule, "kernel32.dll", "GetVolumeInformationA",
                               (PROC)HookedGetVolumeInformationA,
                               (PROC*)&g_realGetVolumeInformationA);
     }
 
     if (groups & HOOK_HOSTNAME)
     {
-        ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetComputerNameExW",
+        ok &= HookIATFunction(hModule, "kernel32.dll", "GetComputerNameExW",
                               (PROC)HookedGetComputerNameExW,
                               (PROC*)&g_realGetComputerNameExW);
-        ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetComputerNameExA",
+        ok &= HookIATFunction(hModule, "kernel32.dll", "GetComputerNameExA",
                               (PROC)HookedGetComputerNameExA,
                               (PROC*)&g_realGetComputerNameExA);
     }
 
     if (groups & HOOK_MAC)
     {
-        ok &= HookIATFunction(hHostModule, "iphlpapi.dll", "GetAdaptersAddresses",
+        ok &= HookIATFunction(hModule, "iphlpapi.dll", "GetAdaptersAddresses",
                               (PROC)HookedGetAdaptersAddresses,
                               (PROC*)&g_realGetAdaptersAddresses);
-        ok &= HookIATFunction(hHostModule, "iphlpapi.dll", "GetAdaptersInfo",
+        ok &= HookIATFunction(hModule, "iphlpapi.dll", "GetAdaptersInfo",
                               (PROC)HookedGetAdaptersInfo,
                               (PROC*)&g_realGetAdaptersInfo);
     }
 
     if (groups & HOOK_DISK)
     {
-        ok &= HookIATFunction(hHostModule, "kernel32.dll", "DeviceIoControl",
+        ok &= HookIATFunction(hModule, "kernel32.dll", "DeviceIoControl",
                               (PROC)HookedDeviceIoControl,
                               (PROC*)&g_realDeviceIoControl);
     }
 
     if (groups & HOOK_FIRMWARE)
     {
-        ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetSystemFirmwareTable",
+        ok &= HookIATFunction(hModule, "kernel32.dll", "GetSystemFirmwareTable",
                               (PROC)HookedGetSystemFirmwareTable,
                               (PROC*)&g_realGetSystemFirmwareTable);
     }
 
     if (groups & HOOK_GETPROCADDRESS)
     {
-        ok &= HookIATFunction(hHostModule, "kernel32.dll", "GetProcAddress",
+        ok &= HookIATFunction(hModule, "kernel32.dll", "GetProcAddress",
                               (PROC)HookedGetProcAddress,
                               (PROC*)&g_realGetProcAddress);
     }
 
     if (groups & HOOK_REGISTRY)
     {
-        ok &= HookIATFunction(hHostModule, "advapi32.dll", "RegQueryValueExW",
+        ok &= HookIATFunction(hModule, "advapi32.dll", "RegQueryValueExW",
                               (PROC)HookedRegQueryValueExW,
                               (PROC*)&g_realRegQueryValueExW);
-        ok &= HookIATFunction(hHostModule, "advapi32.dll", "RegQueryValueExA",
+        ok &= HookIATFunction(hModule, "advapi32.dll", "RegQueryValueExA",
                               (PROC)HookedRegQueryValueExA,
                               (PROC*)&g_realRegQueryValueExA);
     }
 
     if (groups & HOOK_WMI)
     {
-        ok &= HookIATFunction(hHostModule, "ole32.dll", "CoCreateInstance",
+        ok &= HookIATFunction(hModule, "ole32.dll", "CoCreateInstance",
                               (PROC)HookedCoCreateInstance,
                               (PROC*)&g_realCoCreateInstance);
     }
+
+    return TRUE; // return TRUE even if individual hooks fail — module may not import all
+}
+
+// Hook the HWID APIs into every loaded module's IAT (PEB loader walk).
+// This guarantees the host EXE — and any already-loaded DLL — has its
+// import thunks patched, which GetModuleHandleW(NULL) inside DllMain
+// alone would not do (it returns the DLL itself, not the host EXE).
+static BOOL HookIATInAllModules(DWORD groups)
+{
+    Ptxdhg_PEB peb = GET_PEB();
+    if (!peb || !peb->Ldr)
+        return FALSE;
+
+    Ptxdhg_PEB_LDR_DATA ldr = peb->Ldr;
+    PLIST_ENTRY head = &ldr->InLoadOrderModuleList;
+    PLIST_ENTRY flink = head->Flink;
+
+    __try
+    {
+        while (flink && flink != head)
+        {
+            Ptxdhg_LDR_DATA_TABLE_ENTRY entry =
+                (Ptxdhg_LDR_DATA_TABLE_ENTRY)flink;
+            flink = entry->InLoadOrderLinks.Flink;
+
+            HMODULE hMod = (HMODULE)entry->DllBase;
+            if (hMod)
+                HookIATInSingleModule(hMod, groups);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        // Loader list was mutated mid-walk; hooks already installed remain.
+    }
+
+    return TRUE;
+}
+
+static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
+{
+    BOOL ok = TRUE;
+
+    if (hHostModule)
+        ok &= HookIATInSingleModule(hHostModule, groups);
+
+    // Patch every loaded module so the host EXE's IAT is covered.
+    ok &= HookIATInAllModules(groups);
 
     return TRUE; // return TRUE even if individual hooks fail — host may not import all
 }
@@ -1623,24 +1682,6 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
     // Walk PEB for target matching (guarded by SEH)
     WalkPEBForTarget();
 
-    DWORD current_pid = GetCurrentProcessId();
-
-    // Create named events
-    wchar_t evt_global[MAX_PATH];
-    wchar_t evt_local[MAX_PATH];
-    wchar_t evt_rpc[MAX_PATH];
-
-    wsprintfW(evt_global,
-                 L"Global\\MS_EVT_SYNC_%08lx", current_pid ^ XOR_KEY);
-    wsprintfW(evt_local,
-                 L"Local\\MS_EVT_SYNC_%08lx",  current_pid ^ XOR_KEY);
-    wsprintfW(evt_rpc,
-                 L"Local\\MS_RPC_SSP_%08lx",   current_pid);
-
-    g_globalSyncEvent = CreateEventW(NULL, TRUE, FALSE, evt_global);
-    g_localSyncEvent  = CreateEventW(NULL, TRUE, FALSE, evt_local);
-    g_localRpcEvent   = CreateEventW(NULL, TRUE, FALSE, evt_rpc);
-
     // Get module file name
     wchar_t self_path[MAX_PATH];
     GetModuleFileNameW(hInst, self_path, MAX_PATH);
@@ -1663,11 +1704,6 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
 
     // Register vectored exception handler (correct signature now)
     AddVectoredExceptionHandler(1, VectoredExceptionHandler);
-
-    // Signal ready via events
-    if (g_globalSyncEvent) SetEvent(g_globalSyncEvent);
-    if (g_localSyncEvent)  SetEvent(g_localSyncEvent);
-    if (g_localRpcEvent)   SetEvent(g_localRpcEvent);
 
     // VM / hardware-ID detection (thread-safe now)
     {
