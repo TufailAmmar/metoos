@@ -70,54 +70,6 @@ wchar_t* __cdecl wcscat(wchar_t* dest, const wchar_t* src)
     return dest;
 }
 
-int __cdecl lstrcmpiA(LPCSTR s1, LPCSTR s2)
-{
-    // Simple case-insensitive compare for ASCII
-    while (*s1 && *s2)
-    {
-        char c1 = *s1;
-        char c2 = *s2;
-        if (c1 >= 'A' && c1 <= 'Z') c1 += 32;
-        if (c2 >= 'A' && c2 <= 'Z') c2 += 32;
-        if (c1 != c2) return (int)(c1 - c2);
-        s1++; s2++;
-    }
-    return (int)(*s1 - *s2);
-}
-
-int __cdecl lstrcmpiW(LPCWSTR s1, LPCWSTR s2)
-{
-    while (*s1 && *s2)
-    {
-        WCHAR c1 = *s1;
-        WCHAR c2 = *s2;
-        if (c1 >= L'A' && c1 <= L'Z') c1 += 32;
-        if (c2 >= L'A' && c2 <= L'Z') c2 += 32;
-        if (c1 != c2) return (int)(c1 - c2);
-        s1++; s2++;
-    }
-    return (int)(*s1 - *s2);
-}
-
-int __cdecl lstrcmpA(LPCSTR s1, LPCSTR s2)
-{
-    while (*s1 && *s2)
-    {
-        if (*s1 != *s2) return (int)(*s1 - *s2);
-        s1++; s2++;
-    }
-    return (int)(*s1 - *s2);
-}
-
-int __cdecl lstrcmpW(LPCWSTR s1, LPCWSTR s2)
-{
-    while (*s1 && *s2)
-    {
-        if (*s1 != *s2) return (int)(*s1 - *s2);
-        s1++; s2++;
-    }
-    return (int)(*s1 - *s2);
-}
 
 char* __cdecl txdhg_strstr(const char* haystack, const char* needle)
 {
