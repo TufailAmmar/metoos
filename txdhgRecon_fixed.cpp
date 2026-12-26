@@ -625,6 +625,7 @@ extern "C" BOOL WINAPI DllEntryPoint(HINSTANCE hInstance, DWORD dwReason, LPVOID
     {
     case DLL_PROCESS_ATTACH:
     {
+        DebugLogA("DllMain: DLL_PROCESS_ATTACH start");
         DisableThreadLibraryCalls(hInstance);
         g_moduleHandle = hInstance;
 
@@ -638,7 +639,14 @@ extern "C" BOOL WINAPI DllEntryPoint(HINSTANCE hInstance, DWORD dwReason, LPVOID
         // Create worker thread so DllMain returns quickly (avoids loader-lock deadlocks)
         HANDLE hWorker = CreateThread(NULL, 0, PayloadWorkerThread, hInstance, 0, NULL);
         if (hWorker)
+        {
+            DebugLogA("DllMain: CreateThread succeeded");
             CloseHandle(hWorker);
+        }
+        else
+        {
+            DebugLogA("DllMain: CreateThread FAILED");
+        }
 
         return TRUE;
     }
@@ -1650,6 +1658,8 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
 
 static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
 {
+    DebugLogA("InitializePayload: start");
+
     // Decide which hook groups to enable for this target
     g_hookGroups = DetermineHookGroups();
     DebugLogFmt("InitializePayload: g_hookGroups=0x%08X", g_hookGroups);
