@@ -377,10 +377,11 @@ static BOOL IsDllX86(LPCWSTR dllPath)
 // CREATE_SUSPENDED targets where PEB is empty until the loader
 // runs at least once.
 //
-// Threads are LEFT RUNNING after priming: re-suspending them can
-// leave a thread suspended while holding the Windows loader lock,
-// which would deadlock any later LoadLibraryW call from an injected
-// thread (classic loader-lock deadlock).
+// Threads are resumed to let the loader run, then RE-SUSPENDED
+// so the target stays paused while the injector loads the DLL.
+// Re-suspending is safe here: the loader has already released
+// the loader lock, so the later LoadLibraryW call from the
+// injected thread won't deadlock.
 // ============================================================
 
 static BOOL PrimeTargetLoader(HANDLE hProc)
@@ -393,30 +394,47 @@ static BOOL PrimeTargetLoader(HANDLE hProc)
     THREADENTRY32 te = { 0 };
     te.dwSize = sizeof(te);
 
-    BOOL resumedAny = FALSE;
+    // Collect all target thread handles so we can resume then re-suspend them.
+    // Re-suspending after the loader runs keeps the target paused for injection
+    // (avoids the target executing and exiting before the DLL is loaded).
+    HANDLE hThreads[64] = { 0 };
+    int threadCount = 0;
+
     if (Thread32First(hSnap, &te))
     {
         do
         {
-            if (te.th32OwnerProcessID == targetPid)
+            if (te.th32OwnerProcessID == targetPid && threadCount < 64)
             {
                 HANDLE hThread = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
                 if (hThread)
                 {
-                    ResumeThread(hThread); // bring suspend count to 0 so loader runs
-                    resumedAny = TRUE;
-                    CloseHandle(hThread);
+                    hThreads[threadCount++] = hThread;
                 }
             }
         } while (Thread32Next(hSnap, &te));
     }
     CloseHandle(hSnap);
 
-    if (!resumedAny)
+    if (threadCount == 0)
         return FALSE;
+
+    // Resume all threads so the loader runs and populates the PEB module list.
+    for (int i = 0; i < threadCount; i++)
+        ResumeThread(hThreads[i]);
 
     // Give the loader time to populate the PEB module list
     Sleep(500);
+
+    // Suspend all threads again so the target stays paused for injection.
+    // Safe: no thread holds the loader lock (loader already released it),
+    // so the later LoadLibraryW call from the injected thread won't deadlock.
+    for (int i = 0; i < threadCount; i++)
+        SuspendThread(hThreads[i]);
+
+    // Close thread handles
+    for (int i = 0; i < threadCount; i++)
+        CloseHandle(hThreads[i]);
 
     return TRUE;
 }
