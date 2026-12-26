@@ -569,40 +569,41 @@ static DWORD DetermineHookGroups(void);
 static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups);
 
 // ---- Debug log to file (no CRT, safe in DllMain) ----
-static void DebugLogDword(const WCHAR* label, DWORD val)
+static void DebugLogToFile(const WCHAR* line)
 {
-    WCHAR buf[128];
-    wsprintfW(buf, L"%s=%08lu", label, val);
-    HANDLE hFile = CreateFileW(L"C:\\txdhg_debug.log", FILE_APPEND_DATA,
+    WCHAR dir[MAX_PATH] = { 0 };
+    DWORD len = GetTempPathW(MAX_PATH, dir);
+    if (len == 0 || len > MAX_PATH)
+        lstrcpyW(dir, L".");
+    WCHAR path[MAX_PATH] = { 0 };
+    wsprintfW(path, L"%s\\txdhg_debug.log", dir);
+
+    HANDLE hFile = CreateFileW(path, FILE_APPEND_DATA,
                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile != INVALID_HANDLE_VALUE)
     {
         SetFilePointer(hFile, 0, NULL, FILE_END);
         DWORD written = 0;
-        WriteFile(hFile, buf, (DWORD)(lstrlenW(buf) * sizeof(WCHAR)), &written, NULL);
+        WriteFile(hFile, line, (DWORD)(lstrlenW(line) * sizeof(WCHAR)), &written, NULL);
         WCHAR nl[] = L"\r\n";
         WriteFile(hFile, nl, 4, &written, NULL);
         CloseHandle(hFile);
     }
 }
 
+static void DebugLogDword(const WCHAR* label, DWORD val)
+{
+    WCHAR buf[160];
+    wsprintfW(buf, L"%s=%08lu", label, val);
+    DebugLogToFile(buf);
+}
+
 static void DebugLogStr(const WCHAR* label, const WCHAR* msg)
 {
-    WCHAR buf[256];
+    WCHAR buf[300];
     wsprintfW(buf, L"%s=%s", label, msg ? msg : L"(null)");
-    HANDLE hFile = CreateFileW(L"C:\\txdhg_debug.log", FILE_APPEND_DATA,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hFile != INVALID_HANDLE_VALUE)
-    {
-        SetFilePointer(hFile, 0, NULL, FILE_END);
-        DWORD written = 0;
-        WriteFile(hFile, buf, (DWORD)(lstrlenW(buf) * sizeof(WCHAR)), &written, NULL);
-        WCHAR nl[] = L"\r\n";
-        WriteFile(hFile, nl, 4, &written, NULL);
-        CloseHandle(hFile);
-    }
+    DebugLogToFile(buf);
 }
 
 // --- CPUID trap (CpuidTrap.cpp) ---------------------------------
