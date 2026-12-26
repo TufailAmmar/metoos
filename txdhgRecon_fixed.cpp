@@ -248,7 +248,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         PROC pIATSlot = (PROC)GetIATEntryAddress(hModule, targetModule, targetFunc);
         if (!pIATSlot)
         {
-            DebugLogFmt("HookIATFunction: FAILED to find %s!%s in host IAT", targetModule, targetFunc);
+            DebugLogA("HookIATFunction: FAILED to find import in host IAT");
             LeaveCriticalSection(&g_iatHookCriticalSection);
             return FALSE;
         }
