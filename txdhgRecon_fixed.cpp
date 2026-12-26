@@ -207,6 +207,82 @@ static PROC GetIATEntryAddress(HMODULE hModule, LPCSTR targetModuleName, LPCSTR 
     return NULL;
 }
 
+// Delay-load import directory index (same value as Windows SDK)
+#ifndef IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT
+#define IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT 13
+#endif
+
+// Delay-load descriptor layout (matches Windows SDK IMAGE_DELAYLOAD_DESCRIPTOR)
+typedef struct txdhg_DELAYLOAD_DESCRIPTOR {
+    DWORD   grAttrs;
+    DWORD   DllNameRVA;
+    DWORD   ModuleHandleRVA;
+    DWORD   ImportAddressTableRVA;   // FirstThunk equivalent
+    DWORD   ImportNameTableRVA;      // OriginalFirstThunk equivalent
+    DWORD   BoundImportAddressTableRVA;
+    DWORD   UnloadInformationTableRVA;
+    DWORD   dwTimeStamp;
+} txdhg_DELAYLOAD_DESCRIPTOR, *Ptxdhg_DELAYLOAD_DESCRIPTOR;
+
+// Extended GetIATEntryAddress that also scans the delay-load import directory.
+// Targets that delay-load kernel32.dll (or any other hooked DLL) will have their
+// import thunks in this directory instead of the regular import directory.
+static PROC GetIATEntryAddressDelayLoad(HMODULE hModule, LPCSTR targetModuleName, LPCSTR targetFuncName)
+{
+    PIMAGE_DOS_HEADER dosHeader = (PIMAGE_DOS_HEADER)hModule;
+    if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE) return NULL;
+
+    PIMAGE_NT_HEADERS32 ntHeaders = (PIMAGE_NT_HEADERS32)((BYTE*)hModule + dosHeader->e_lfanew);
+    if (ntHeaders->Signature != IMAGE_NT_SIGNATURE) return NULL;
+
+    DWORD delayRVA = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress;
+    DWORD delaySize = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].Size;
+    if (delayRVA == 0 || delaySize == 0) return NULL;
+
+    Ptxdhg_DELAYLOAD_DESCRIPTOR delayDesc = (Ptxdhg_DELAYLOAD_DESCRIPTOR)((BYTE*)hModule + delayRVA);
+
+    for (; delayDesc->DllNameRVA; delayDesc++)
+    {
+        LPCSTR modName = (LPCSTR)((BYTE*)hModule + delayDesc->DllNameRVA);
+        if (lstrcmpiA(modName, targetModuleName) != 0)
+            continue;
+
+        PIMAGE_THUNK_DATA32 origThunk = (PIMAGE_THUNK_DATA32)((BYTE*)hModule + delayDesc->ImportNameTableRVA);
+        PIMAGE_THUNK_DATA32 firstThunk  = (PIMAGE_THUNK_DATA32)((BYTE*)hModule + delayDesc->ImportAddressTableRVA);
+
+        if (!origThunk || !firstThunk) continue;
+
+        DWORD i = 0;
+        while (origThunk[i].u1.Ordinal)
+        {
+            if (IMAGE_SNAP_BY_ORDINAL(origThunk[i].u1.Ordinal))
+            {
+                i++;
+                continue;
+            }
+
+            PIMAGE_IMPORT_BY_NAME importByName =
+                (PIMAGE_IMPORT_BY_NAME)((BYTE*)hModule + origThunk[i].u1.AddressOfData);
+
+            if (lstrcmpiA((const char*)importByName->Name, targetFuncName) == 0)
+            {
+                return (PROC)&firstThunk[i];
+            }
+            i++;
+        }
+    }
+
+    return NULL;
+}
+
+// Wrapper: try regular import directory first, then fall back to delay-load.
+static PROC GetIATEntryAddressEx(HMODULE hModule, LPCSTR targetModuleName, LPCSTR targetFuncName)
+{
+    PROC pSlot = GetIATEntryAddress(hModule, targetModuleName, targetFuncName);
+    if (pSlot) return pSlot;
+    return GetIATEntryAddressDelayLoad(hModule, targetModuleName, targetFuncName);
+}
+
 // ---- Debug log to file (no CRT, safe in DllMain) ----
 static void DebugLogDword(const WCHAR* label, DWORD val);
 static void DebugLogStr(const WCHAR* label, const WCHAR* msg);
@@ -223,7 +299,7 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
 
     EnterCriticalSection(&g_iatHookCriticalSection);
     {
-        PROC pIATSlot = (PROC)GetIATEntryAddress(hModule, targetModule, targetFunc);
+        PROC pIATSlot = (PROC)GetIATEntryAddressEx(hModule, targetModule, targetFunc);
         if (!pIATSlot)
         {
             DebugLogStr(L"IAT_MISS", modName);
@@ -690,11 +766,12 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         HookHostAPIsByGroups(NULL, g_hookGroups);
 
         // ---- Hook verification: confirm GetVolumeInformationW IAT slot was patched
+        // Check the host EXE's IAT (not kernel32.dll's own exports).
         {
-            HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
+            HMODULE hHostExe = GetModuleHandleW(NULL);
             PROC pSlot = NULL;
-            if (hKernel32)
-                pSlot = (PROC)GetIATEntryAddress(hKernel32, "kernel32.dll", "GetVolumeInformationW");
+            if (hHostExe)
+                pSlot = (PROC)GetIATEntryAddressEx(hHostExe, "kernel32.dll", "GetVolumeInformationW");
             DebugLogDword(L"GETVOLW_IAT_SLOT", pSlot ? (DWORD)pSlot : 0);
             DebugLogDword(L"GETVOLW_HOOKED", pSlot == (PROC)HookedGetVolumeInformationW ? 1 : 0);
         }
@@ -1077,9 +1154,10 @@ static BOOL WINAPI HookedGetVolumeInformationW(
             lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
             lpFileSystemNameBuffer, nFileSystemNameSize);
 
-    // TEMP: always override with magic value to verify hook is installed
-    if (lpVolumeSerialNumber)
-        *lpVolumeSerialNumber = 0xDEADBEEF;
+    // Return spoofed volume serial from shared memory if available,
+    // otherwise leave the real API's result untouched.
+    if (g_hwidCached && lpVolumeSerialNumber)
+        *lpVolumeSerialNumber = g_cachedHwid.Volume_Serial;
 
     return result;
 }
@@ -1800,8 +1878,10 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
     // Install the IAT hook (replaces dangerous inline hook)
     InstallImportHook();
 
-    // Install the trampoline
-    InstallTrampoline();
+    // InstallTrampoline() disabled — it patches the DLL's own code (CopyRuntimeString),
+    // which is crash-prone and unnecessary for HWID spoofing. IAT hooks handle all
+    // API interception safely instead.
+    // InstallTrampoline();
 
     // Register vectored exception handler (correct signature now)
     AddVectoredExceptionHandler(1, VectoredExceptionHandler);

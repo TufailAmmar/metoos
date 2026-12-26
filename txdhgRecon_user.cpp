@@ -1,0 +1,1092 @@
+// Required for IP_ADAPTER_ADDRESSES / PIP_ADAPTER_ADDRESSES (Vista+)
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+
+#include <windows.h>
+#include <winternl.h>
+#include <tlhelp32.h>
+#include <oleauto.h>
+#include <intrin.h>
+#include <iphlpapi.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdarg.h>
+
+#if !defined(_M_IX86)
+#error "This DLL is x86-only. Build targeting Win32 (x86)."
+#endif
+
+// ============================================================
+// Minimal CRT replacements — avoids libcmt.lib dependency.
+// ============================================================
+
+void* __cdecl memcpy(void* dst, const void* src, size_t n)
+{
+    unsigned char* d = (unsigned char*)dst;
+    const unsigned char* s = (const unsigned char*)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+void* __cdecl memset(void* dst, int c, size_t n)
+{
+    unsigned char* d = (unsigned char*)dst;
+    unsigned char b = (unsigned char)c;
+    while (n--) *d++ = b;
+    return dst;
+}
+
+int __cdecl memcmp(const void* s1, const void* s2, size_t n)
+{
+    const unsigned char* a = (const unsigned char*)s1;
+    const unsigned char* b = (const unsigned char*)s2;
+    while (n--) {
+        if (*a != *b) return (int)(*a - *b);
+        a++; b++;
+    }
+    return 0;
+}
+
+size_t __cdecl wcslen(const wchar_t* str)
+{
+    const wchar_t* s = str;
+    while (*s) s++;
+    return (size_t)(s - str);
+}
+
+wchar_t* __cdecl wcscpy(wchar_t* dest, const wchar_t* src)
+{
+    wchar_t* d = dest;
+    while ((*d++ = *src++) != 0);
+    return dest;
+}
+
+wchar_t* __cdecl wcscat(wchar_t* dest, const wchar_t* src)
+{
+    wchar_t* d = dest;
+    while (*d) d++;
+    while ((*d++ = *src++) != 0);
+    return dest;
+}
+
+int __cdecl lstrcmpiA(LPCSTR s1, LPCSTR s2)
+{
+    // Simple case-insensitive compare for ASCII
+    while (*s1 && *s2)
+    {
+        char c1 = *s1;
+        char c2 = *s2;
+        if (c1 >= 'A' && c1 <= 'Z') c1 += 32;
+        if (c2 >= 'A' && c2 <= 'Z') c2 += 32;
+        if (c1 != c2) return (int)(c1 - c2);
+        s1++; s2++;
+    }
+    return (int)(*s1 - *s2);
+}
+
+int __cdecl lstrcmpiW(LPCWSTR s1, LPCWSTR s2)
+{
+    while (*s1 && *s2)
+    {
+        WCHAR c1 = *s1;
+        WCHAR c2 = *s2;
+        if (c1 >= L'A' && c1 <= L'Z') c1 += 32;
+        if (c2 >= L'A' && c2 <= L'Z') c2 += 32;
+        if (c1 != c2) return (int)(c1 - c2);
+        s1++; s2++;
+    }
+    return (int)(*s1 - *s2);
+}
+
+int __cdecl lstrcmpA(LPCSTR s1, LPCSTR s2)
+{
+    while (*s1 && *s2)
+    {
+        if (*s1 != *s2) return (int)(*s1 - *s2);
+        s1++; s2++;
+    }
+    return (int)(*s1 - *s2);
+}
+
+int __cdecl lstrcmpW(LPCWSTR s1, LPCWSTR s2)
+{
+    while (*s1 && *s2)
+    {
+        if (*s1 != *s2) return (int)(*s1 - *s2);
+        s1++; s2++;
+    }
+    return (int)(*s1 - *s2);
+}
+
+char* __cdecl txdhg_strstr(const char* haystack, const char* needle)
+{
+    if (!haystack || !needle) return NULL;
+    if (!*needle) return (char*)haystack;
+    while (*haystack) {
+        const char* h = haystack;
+        const char* n = needle;
+        while (*h && *n && *h == *n) { h++; n++; }
+        if (!*n) return (char*)haystack;
+        haystack++;
+    }
+    return NULL;
+}
+
+wchar_t* __cdecl txdhg_wcsrchr(const wchar_t* s, wchar_t c)
+{
+    const wchar_t* last = NULL;
+    while (*s) {
+        if (*s == c) last = s;
+        s++;
+    }
+    return (wchar_t*)last;
+}
+
+// ============================================================
+// Export macro
+// ============================================================
+#define HWID_API __declspec(dllexport)
+
+// ============================================================
+// Constants
+// ============================================================
+#define MAX_TARGET_NAME_LEN   64
+#define SHARED_MAP_NAME       L"Local\\MS_RPC_SSP_SHARED"
+#define XOR_KEY               0xA5A5A5A5
+#define HWID_CHECK_VALUE      508040
+
+#define HWID_SHARED_NAMES_COUNT 4
+static const WCHAR* g_hwidSharedNames[] =
+{
+    L"Local\\uDigi_HWID",
+    L"Local\\IRFAN_HWID",
+    L"Local\\UFXR_HWID",
+    L"Local\\uDigi_HWIDFXR_HWID"
+};
+
+// ============================================================
+// Hook Groups
+// ============================================================
+#define HOOK_NONE            0x00000000
+#define HOOK_VOLUME          0x00000001
+#define HOOK_HOSTNAME        0x00000002
+#define HOOK_MAC             0x00000004
+#define HOOK_DISK            0x00000008
+#define HOOK_FIRMWARE        0x00000010
+#define HOOK_GETPROCADDRESS  0x00000020
+#define HOOK_REGISTRY        0x00000040
+#define HOOK_WMI             0x00000080
+#define HOOK_CPUID           0x00000100
+#define HOOK_ALL             0xFFFFFFFF
+
+typedef struct _HWID_SHARED_MEM {
+    DWORD   Magic;              // 0x55465852
+    DWORD   Version;
+    WCHAR   SMBIOS_UUID[64];
+    WCHAR   Baseboard_Serial[64];
+    WCHAR   Baseboard_Manufacturer[64];
+    WCHAR   Baseboard_Product[64];
+    WCHAR   System_Serial[64];
+    WCHAR   BIOS_Vendor[64];
+    WCHAR   BIOS_Version[64];
+    WCHAR   CPU_ID[32];
+    WCHAR   CPU_Name[128];
+    WCHAR   Disk_Serial[64];
+    WCHAR   Disk_Model[128];
+    WCHAR   System_Manufacturer[64];
+    WCHAR   System_Product[128];
+    DWORD   Volume_Serial;
+    WCHAR   MAC_Address[32];
+    WCHAR   Machine_Guid[64];
+    WCHAR   Host_Name_1[128];
+    WCHAR   Host_Name_2[128];
+} HWID_SHARED_MEM, *PHWID_SHARED_MEM;
+
+// ============================================================
+// IAT Hooking Structures
+// ============================================================
+typedef struct _IAT_HOOK_ENTRY
+{
+    HMODULE  hModule;
+    LPCSTR   targetModule;
+    LPCSTR   targetFunc;
+    PVOID*   iatSlot;
+    PROC     originalProc;
+    struct _IAT_HOOK_ENTRY* next;
+} IAT_HOOK_ENTRY, *PIAT_HOOK_ENTRY;
+
+static PIAT_HOOK_ENTRY g_iatHookList = NULL;
+static CRITICAL_SECTION g_iatHookCriticalSection;
+
+// ============================================================
+// Debug Logging (Robust)
+// ============================================================
+static void DebugLogToFile(const WCHAR* line)
+{
+    // 1. Always send to Debugger (DebugView)
+    OutputDebugStringW(line);
+    OutputDebugStringW(L"\r\n");
+
+    // 2. Try to write to file (Best effort)
+    static const WCHAR* paths[] = {
+        L"C:\\Users\\Public\\txdhg_debug.log",
+        L".\\txdhg_debug.log",
+        NULL
+    };
+
+    for (int i = 0; paths[i]; i++)
+    {
+        HANDLE hFile = CreateFileW(paths[i], GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile != INVALID_HANDLE_VALUE)
+        {
+            SetFilePointer(hFile, 0, NULL, FILE_END);
+            DWORD written = 0;
+            WriteFile(hFile, line, (DWORD)(wcslen(line) * sizeof(WCHAR)), &written, NULL);
+            WCHAR nl[] = L"\r\n";
+            WriteFile(hFile, nl, 4, &written, NULL);
+            CloseHandle(hFile);
+            return; // Success
+        }
+    }
+}
+
+static void DebugLogDword(const WCHAR* label, DWORD val)
+{
+    WCHAR buf[128];
+    size_t labelLen = label ? wcslen(label) : 0;
+    if (labelLen + 12 >= 120) return;
+    
+    if (label) wcscpy(buf, label);
+    buf[labelLen] = L'=';
+    
+    // Manual hex conversion to avoid wsprintf
+    for (int i = 7; i >= 0; i--)
+    {
+        DWORD nib = (val >> (i * 4)) & 0xF;
+        buf[labelLen + 1 + (7 - i)] = (WCHAR)(nib < 10 ? L'0' + nib : L'A' + nib - 10);
+    }
+    buf[labelLen + 9] = L'\0';
+    DebugLogToFile(buf);
+}
+
+static void DebugLogStr(const WCHAR* label, const WCHAR* msg)
+{
+    WCHAR buf[512];
+    size_t labelLen = label ? wcslen(label) : 0;
+    const WCHAR* m = msg ? msg : L"(null)";
+    size_t msgLen = wcslen(m);
+
+    if (labelLen + msgLen + 2 >= 510) return;
+
+    if (label) wcscpy(buf, label);
+    buf[labelLen] = L'=';
+    wcscat(buf + labelLen + 1, m);
+    DebugLogToFile(buf);
+}
+
+// ============================================================
+// IAT Hooking Implementation
+// ============================================================
+
+static PROC GetIATEntryAddress(HMODULE hModule, LPCSTR targetModuleName, LPCSTR targetFuncName)
+{
+    if (!hModule) return NULL;
+
+    PIMAGE_DOS_HEADER dosHeader = (PIMAGE_DOS_HEADER)hModule;
+    if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE) return NULL;
+
+    PIMAGE_NT_HEADERS32 ntHeaders = (PIMAGE_NT_HEADERS32)((BYTE*)hModule + dosHeader->e_lfanew);
+    if (ntHeaders->Signature != IMAGE_NT_SIGNATURE) return NULL;
+
+    DWORD importRVA = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    DWORD importSize = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].Size;
+    if (importRVA == 0 || importSize == 0) return NULL;
+
+    PIMAGE_IMPORT_DESCRIPTOR importDesc = (PIMAGE_IMPORT_DESCRIPTOR)((BYTE*)hModule + importRVA);
+
+    for (; importDesc->Name; importDesc++)
+    {
+        LPCSTR modName = (LPCSTR)((BYTE*)hModule + importDesc->Name);
+        if (lstrcmpiA(modName, targetModuleName) != 0)
+            continue;
+
+        PIMAGE_THUNK_DATA32 origThunk = (PIMAGE_THUNK_DATA32)((BYTE*)hModule + importDesc->OriginalFirstThunk);
+        PIMAGE_THUNK_DATA32 firstThunk  = (PIMAGE_THUNK_DATA32)((BYTE*)hModule + importDesc->FirstThunk);
+
+        if (!origThunk || !firstThunk) continue;
+
+        DWORD i = 0;
+        while (origThunk[i].u1.Ordinal)
+        {
+            if (IMAGE_SNAP_BY_ORDINAL(origThunk[i].u1.Ordinal))
+            {
+                i++;
+                continue;
+            }
+
+            PIMAGE_IMPORT_BY_NAME importByName =
+                (PIMAGE_IMPORT_BY_NAME)((BYTE*)hModule + origThunk[i].u1.AddressOfData);
+
+            if (lstrcmpiA((const char*)importByName->Name, targetFuncName) == 0)
+            {
+                return (PROC)&firstThunk[i];
+            }
+            i++;
+        }
+    }
+    return NULL;
+}
+
+static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetFunc,
+                            PROC pHook, PROC* ppOriginal)
+{
+    if (!hModule || !targetModule || !targetFunc || !pHook || !ppOriginal)
+        return FALSE;
+
+    EnterCriticalSection(&g_iatHookCriticalSection);
+    
+    PROC pIATSlot = (PROC)GetIATEntryAddress(hModule, targetModule, targetFunc);
+    if (!pIATSlot)
+    {
+        // DebugLogStr(L"IAT_MISS", targetFunc); // Too noisy
+        LeaveCriticalSection(&g_iatHookCriticalSection);
+        return FALSE;
+    }
+
+    DWORD oldProtect = 0;
+    if (!VirtualProtect(pIATSlot, sizeof(PROC), PAGE_READWRITE, &oldProtect))
+    {
+        LeaveCriticalSection(&g_iatHookCriticalSection);
+        return FALSE;
+    }
+
+    PROC original = *(PROC*)pIATSlot;
+    *ppOriginal = original;
+
+    // Write the hook
+    SIZE_T written = 0;
+    if (!WriteProcessMemory(GetCurrentProcess(), pIATSlot, &pHook, sizeof(PROC), &written))
+    {
+        VirtualProtect(pIATSlot, sizeof(PROC), oldProtect, &oldProtect);
+        LeaveCriticalSection(&g_iatHookCriticalSection);
+        return FALSE;
+    }
+
+    VirtualProtect(pIATSlot, sizeof(PROC), oldProtect, &oldProtect);
+    FlushInstructionCache(GetCurrentProcess(), pIATSlot, sizeof(PROC));
+
+    // Track this hook
+    PIAT_HOOK_ENTRY entry = (PIAT_HOOK_ENTRY)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(IAT_HOOK_ENTRY));
+    if (entry)
+    {
+        entry->hModule = hModule;
+        entry->targetModule = targetModule;
+        entry->targetFunc = targetFunc;
+        entry->iatSlot = (PVOID*)pIATSlot;
+        entry->originalProc = original;
+        entry->next = g_iatHookList;
+        g_iatHookList = entry;
+    }
+
+    LeaveCriticalSection(&g_iatHookCriticalSection);
+    return TRUE;
+}
+
+static void UnhookAllIAT(void)
+{
+    EnterCriticalSection(&g_iatHookCriticalSection);
+    PIAT_HOOK_ENTRY curr = g_iatHookList;
+    while (curr)
+    {
+        PIAT_HOOK_ENTRY next = curr->next;
+        DWORD oldProtect = 0;
+        if (VirtualProtect(curr->iatSlot, sizeof(PROC), PAGE_READWRITE, &oldProtect))
+        {
+            WriteProcessMemory(GetCurrentProcess(), curr->iatSlot,
+                               &curr->originalProc, sizeof(PROC), NULL);
+            VirtualProtect(curr->iatSlot, sizeof(PROC), oldProtect, &oldProtect);
+            FlushInstructionCache(GetCurrentProcess(), curr->iatSlot, sizeof(PROC));
+        }
+        HeapFree(GetProcessHeap(), 0, curr);
+        curr = next;
+    }
+    g_iatHookList = NULL;
+    LeaveCriticalSection(&g_iatHookCriticalSection);
+}
+
+// ============================================================
+// Globals
+// ============================================================
+static DWORD   g_tlsIndex = TLS_OUT_OF_INDEXES;
+static DWORD   g_hookGroups = HOOK_ALL;
+static HMODULE g_moduleHandle = NULL;
+static CRITICAL_SECTION g_hwidCriticalSection;
+
+// Cached HWID
+static HWID_SHARED_MEM g_cachedHwid = { 0 };
+static BOOL g_hwidCached = FALSE;
+
+// Original API pointers
+typedef BOOL (WINAPI *GetVolumeInformationW_t)(LPCWSTR, LPWSTR, DWORD, LPDWORD, LPDWORD, LPDWORD, LPWSTR, DWORD);
+static GetVolumeInformationW_t g_realGetVolumeInformationW = NULL;
+
+typedef BOOL (WINAPI *GetVolumeInformationA_t)(LPCSTR, LPSTR, DWORD, LPDWORD, LPDWORD, LPDWORD, LPSTR, DWORD);
+static GetVolumeInformationA_t g_realGetVolumeInformationA = NULL;
+
+typedef BOOL (WINAPI *GetComputerNameExW_t)(COMPUTER_NAME_FORMAT, LPWSTR, LPDWORD);
+static GetComputerNameExW_t g_realGetComputerNameExW = NULL;
+
+typedef BOOL (WINAPI *GetComputerNameExA_t)(COMPUTER_NAME_FORMAT, LPSTR, LPDWORD);
+static GetComputerNameExA_t g_realGetComputerNameExA = NULL;
+
+typedef ULONG (WINAPI *GetAdaptersAddresses_t)(ULONG, ULONG, PVOID, PVOID, PULONG);
+static GetAdaptersAddresses_t g_realGetAdaptersAddresses = NULL;
+
+typedef DWORD (WINAPI *GetAdaptersInfo_t)(PIP_ADAPTER_INFO, PULONG);
+static GetAdaptersInfo_t g_realGetAdaptersInfo = NULL;
+
+typedef BOOL (WINAPI *DeviceIoControl_t)(HANDLE, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+static DeviceIoControl_t g_realDeviceIoControl = NULL;
+
+typedef UINT (WINAPI *GetSystemFirmwareTable_t)(DWORD, DWORD, PVOID, DWORD);
+static GetSystemFirmwareTable_t g_realGetSystemFirmwareTable = NULL;
+
+typedef FARPROC (WINAPI *GetProcAddress_t)(HMODULE, LPCSTR);
+static GetProcAddress_t g_realGetProcAddress = NULL;
+
+typedef LONG (WINAPI *RegQueryValueExW_t)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+static RegQueryValueExW_t g_realRegQueryValueExW = NULL;
+
+typedef LONG (WINAPI *RegQueryValueExA_t)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+static RegQueryValueExA_t g_realRegQueryValueExA = NULL;
+
+typedef HRESULT (WINAPI *CoCreateInstance_t)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+static CoCreateInstance_t g_realCoCreateInstance = NULL;
+
+// ============================================================
+// PEB Helpers
+// ============================================================
+typedef struct txdhg_PEB_LDR_DATA {
+    BYTE       Reserved1[8];
+    PVOID      Reserved2[3];
+    LIST_ENTRY InLoadOrderModuleList;
+} txdhg_PEB_LDR_DATA, *Ptxdhg_PEB_LDR_DATA;
+
+typedef struct txdhg_LDR_DATA_TABLE_ENTRY {
+    LIST_ENTRY      InLoadOrderLinks;
+    PVOID           Reserved1[2];
+    PVOID           Reserved2[2];
+    PVOID           DllBase;
+    PVOID           EntryPoint;
+    PVOID           Reserved3;
+    UNICODE_STRING  FullDllName;
+    UNICODE_STRING  BaseDllName;
+} txdhg_LDR_DATA_TABLE_ENTRY, *Ptxdhg_LDR_DATA_TABLE_ENTRY;
+
+typedef struct txdhg_PEB {
+    BYTE                          Reserved1[2];
+    BYTE                          BeingDebugged;
+    BYTE                          Reserved2[1];
+    PVOID                         Reserved3[2];
+    Ptxdhg_PEB_LDR_DATA           Ldr;
+} txdhg_PEB, *Ptxdhg_PEB;
+
+#if defined(_M_IX86)
+#define GET_PEB() ((Ptxdhg_PEB)__readfsdword(0x30))
+#else
+#define GET_PEB() NULL
+#endif
+
+// ============================================================
+// Forward Declarations
+// ============================================================
+static void ReadHwidSharedMemory(void);
+static DWORD DetermineHookGroups(void);
+static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups);
+static BOOL HookIATInSingleModule(HMODULE hModule, DWORD groups);
+static BOOL HookIATInAllModules(DWORD groups);
+
+// Hooked Functions
+static BOOL WINAPI HookedGetVolumeInformationW(LPCWSTR, LPWSTR, DWORD, LPDWORD, LPDWORD, LPDWORD, LPWSTR, DWORD);
+static BOOL WINAPI HookedGetVolumeInformationA(LPCSTR, LPSTR, DWORD, LPDWORD, LPDWORD, LPDWORD, LPSTR, DWORD);
+static BOOL WINAPI HookedGetComputerNameExW(COMPUTER_NAME_FORMAT, LPWSTR, LPDWORD);
+static BOOL WINAPI HookedGetComputerNameExA(COMPUTER_NAME_FORMAT, LPSTR, LPDWORD);
+static ULONG WINAPI HookedGetAdaptersAddresses(ULONG, ULONG, PVOID, PVOID, PULONG);
+static DWORD WINAPI HookedGetAdaptersInfo(PIP_ADAPTER_INFO, PULONG);
+static BOOL WINAPI HookedDeviceIoControl(HANDLE, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+static UINT WINAPI HookedGetSystemFirmwareTable(DWORD, DWORD, PVOID, DWORD);
+static FARPROC WINAPI HookedGetProcAddress(HMODULE, LPCSTR);
+static LONG WINAPI HookedRegQueryValueExW(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+static LONG WINAPI HookedRegQueryValueExA(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+static HRESULT WINAPI HookedCoCreateInstance(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+
+// ============================================================
+// Helper: Parse Hex
+// ============================================================
+static BYTE HexCharToNibble(WCHAR c)
+{
+    if (c >= L'0' && c <= L'9') return (BYTE)(c - L'0');
+    if (c >= L'A' && c <= L'F') return (BYTE)(c - L'A' + 10);
+    if (c >= L'a' && c <= L'f') return (BYTE)(c - L'a' + 10);
+    return 0;
+}
+
+static BYTE ParseHexByte(LPCWSTR hex)
+{
+    return (BYTE)((HexCharToNibble(hex[0]) << 4) | HexCharToNibble(hex[1]));
+}
+
+// ============================================================
+// Read HWID Shared Memory
+// ============================================================
+static void ReadHwidSharedMemory(void)
+{
+    for (int i = 0; i < HWID_SHARED_NAMES_COUNT; i++)
+    {
+        HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, g_hwidSharedNames[i]);
+        if (!hMap) continue;
+
+        PHWID_SHARED_MEM pHwid = (PHWID_SHARED_MEM)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(HWID_SHARED_MEM));
+        if (!pHwid)
+        {
+            CloseHandle(hMap);
+            continue;
+        }
+
+        if (pHwid->Magic == 0x55465852)
+        {
+            EnterCriticalSection(&g_hwidCriticalSection);
+            memcpy(&g_cachedHwid, pHwid, sizeof(HWID_SHARED_MEM));
+            g_hwidCached = TRUE;
+            LeaveCriticalSection(&g_hwidCriticalSection);
+            DebugLogStr(L"HWID_LOADED_FROM", g_hwidSharedNames[i]);
+        }
+
+        UnmapViewOfFile(pHwid);
+        CloseHandle(hMap);
+        if (g_hwidCached) break;
+    }
+    DebugLogDword(L"HWID_CACHED_STATUS", g_hwidCached ? 1 : 0);
+}
+
+// ============================================================
+// Determine Hook Groups
+// ============================================================
+static DWORD DetermineHookGroups(void)
+{
+    DWORD groups = HOOK_ALL;
+    BOOL explicitConfig = FALSE;
+
+    // 1. Env Var
+    wchar_t envBuf[64] = { 0 };
+    DWORD envLen = GetEnvironmentVariableW(L"IDIGS_HOOK_GROUPS", envBuf, 64);
+    if (envLen > 0 && envLen < 64)
+    {
+        // Simple hex parse
+        groups = 0;
+        for (int i = 0; envBuf[i]; i++)
+        {
+            WCHAR c = envBuf[i];
+            if (c == L'x' || c == L'X') continue;
+            BYTE nib = HexCharToNibble(c);
+            groups = (groups << 4) | nib;
+        }
+        explicitConfig = TRUE;
+        DebugLogDword(L"HOOK_SRC_ENV", groups);
+        return groups;
+    }
+
+    // 2. Shared Memory Config
+    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, SHARED_MAP_NAME);
+    if (hMap)
+    {
+        LPVOID pView = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 4);
+        if (pView)
+        {
+            DWORD configFlags = *(DWORD*)pView;
+            if (configFlags != 0)
+            {
+                groups = configFlags;
+                explicitConfig = TRUE;
+                DebugLogDword(L"HOOK_SRC_SHARED", groups);
+            }
+            UnmapViewOfFile(pView);
+        }
+        CloseHandle(hMap);
+    }
+
+    // 3. Process Name Gating
+    if (!explicitConfig)
+    {
+        wchar_t exeName[MAX_PATH] = { 0 };
+        GetModuleFileNameW(NULL, exeName, MAX_PATH);
+        const wchar_t* slash = txdhg_wcsrchr(exeName, L'\\');
+        const wchar_t* baseName = slash ? slash + 1 : exeName;
+
+        // Add your target names here
+        const wchar_t* targets[] = { L"FenixToolPro.exe", L"PandoraTool.exe", L"UnlockTool.exe", NULL };
+        BOOL isTarget = FALSE;
+        for (int i = 0; targets[i]; i++)
+        {
+            if (lstrcmpiW(baseName, targets[i]) == 0)
+            {
+                isTarget = TRUE;
+                break;
+            }
+        }
+
+        if (!isTarget)
+        {
+            groups = HOOK_NONE;
+            DebugLogStr(L"HOOK_SRC_GATE", L"PROCESS_NOT_TARGET");
+        }
+        else
+        {
+            DebugLogStr(L"HOOK_SRC_GATE", L"PROCESS_TARGET_MATCHED");
+        }
+    }
+
+    return groups;
+}
+
+// ============================================================
+// Hook Installation Logic
+// ============================================================
+
+static BOOL HookIATInSingleModule(HMODULE hModule, DWORD groups)
+{
+    if (!hModule) return FALSE;
+    
+    // We need to know which module we are patching to resolve imports correctly.
+    // For simplicity, we assume standard imports from kernel32, advapi32, etc.
+    
+    if (groups & HOOK_VOLUME)
+    {
+        HookIATFunction(hModule, "kernel32.dll", "GetVolumeInformationW", (PROC)HookedGetVolumeInformationW, (PROC*)&g_realGetVolumeInformationW);
+        HookIATFunction(hModule, "kernel32.dll", "GetVolumeInformationA", (PROC)HookedGetVolumeInformationA, (PROC*)&g_realGetVolumeInformationA);
+    }
+    if (groups & HOOK_HOSTNAME)
+    {
+        HookIATFunction(hModule, "kernel32.dll", "GetComputerNameExW", (PROC)HookedGetComputerNameExW, (PROC*)&g_realGetComputerNameExW);
+        HookIATFunction(hModule, "kernel32.dll", "GetComputerNameExA", (PROC)HookedGetComputerNameExA, (PROC*)&g_realGetComputerNameExA);
+    }
+    if (groups & HOOK_MAC)
+    {
+        HookIATFunction(hModule, "iphlpapi.dll", "GetAdaptersAddresses", (PROC)HookedGetAdaptersAddresses, (PROC*)&g_realGetAdaptersAddresses);
+        HookIATFunction(hModule, "iphlpapi.dll", "GetAdaptersInfo", (PROC)HookedGetAdaptersInfo, (PROC*)&g_realGetAdaptersInfo);
+    }
+    if (groups & HOOK_DISK)
+    {
+        HookIATFunction(hModule, "kernel32.dll", "DeviceIoControl", (PROC)HookedDeviceIoControl, (PROC*)&g_realDeviceIoControl);
+    }
+    if (groups & HOOK_FIRMWARE)
+    {
+        HookIATFunction(hModule, "kernel32.dll", "GetSystemFirmwareTable", (PROC)HookedGetSystemFirmwareTable, (PROC*)&g_realGetSystemFirmwareTable);
+    }
+    if (groups & HOOK_GETPROCADDRESS)
+    {
+        HookIATFunction(hModule, "kernel32.dll", "GetProcAddress", (PROC)HookedGetProcAddress, (PROC*)&g_realGetProcAddress);
+    }
+    if (groups & HOOK_REGISTRY)
+    {
+        HookIATFunction(hModule, "advapi32.dll", "RegQueryValueExW", (PROC)HookedRegQueryValueExW, (PROC*)&g_realRegQueryValueExW);
+        HookIATFunction(hModule, "advapi32.dll", "RegQueryValueExA", (PROC)HookedRegQueryValueExA, (PROC*)&g_realRegQueryValueExA);
+    }
+    if (groups & HOOK_WMI)
+    {
+        HookIATFunction(hModule, "ole32.dll", "CoCreateInstance", (PROC)HookedCoCreateInstance, (PROC*)&g_realCoCreateInstance);
+    }
+
+    return TRUE;
+}
+
+static BOOL HookIATInAllModules(DWORD groups)
+{
+    Ptxdhg_PEB peb = GET_PEB();
+    if (!peb || !peb->Ldr) return FALSE;
+
+    Ptxdhg_PEB_LDR_DATA ldr = peb->Ldr;
+    PLIST_ENTRY head = &ldr->InLoadOrderModuleList;
+    PLIST_ENTRY flink = head->Flink;
+
+    while (flink && flink != head)
+    {
+        Ptxdhg_LDR_DATA_TABLE_ENTRY entry = (Ptxdhg_LDR_DATA_TABLE_ENTRY)flink;
+        PLIST_ENTRY next = entry->InLoadOrderLinks.Flink;
+
+        __try
+        {
+            HMODULE hMod = (HMODULE)entry->DllBase;
+            if (hMod)
+            {
+                // Optional: Log module name
+                // WCHAR modName[MAX_PATH] = { 0 };
+                // GetModuleFileNameW(hMod, modName, MAX_PATH);
+                // DebugLogStr(L"PATCHING_MODULE", modName);
+                
+                HookIATInSingleModule(hMod, groups);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            // Skip unreadable modules
+        }
+
+        flink = next;
+    }
+    return TRUE;
+}
+
+static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
+{
+    DebugLogDword(L"INSTALLING_HOOKS_FOR_GROUPS", groups);
+    if (groups == HOOK_NONE) return FALSE;
+
+    // Patch all loaded modules
+    HookIATInAllModules(groups);
+    
+    // Verification Log
+    DebugLogDword(L"REAL_VOL_W_ADDR", (DWORD)g_realGetVolumeInformationW);
+    
+    return TRUE;
+}
+
+// ============================================================
+// Hooked Implementations
+// ============================================================
+
+static BOOL WINAPI HookedGetVolumeInformationW(
+    LPCWSTR lpRootPathName, LPWSTR lpVolumeNameBuffer, DWORD nVolumeNameSize,
+    LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
+    LPDWORD lpFileSystemFlags, LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
+{
+    BOOL result = g_realGetVolumeInformationW ?
+        g_realGetVolumeInformationW(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
+            lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
+            lpFileSystemNameBuffer, nFileSystemNameSize) :
+        GetVolumeInformationW(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
+            lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
+            lpFileSystemNameBuffer, nFileSystemNameSize);
+
+    if (g_hwidCached && lpVolumeSerialNumber)
+    {
+        *lpVolumeSerialNumber = g_cachedHwid.Volume_Serial;
+        DebugLogDword(L"SPOOF_VOL_SERIAL", *lpVolumeSerialNumber);
+    }
+    return result;
+}
+
+static BOOL WINAPI HookedGetVolumeInformationA(
+    LPCSTR lpRootPathName, LPSTR lpVolumeNameBuffer, DWORD nVolumeNameSize,
+    LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
+    LPDWORD lpFileSystemFlags, LPSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
+{
+    BOOL result = g_realGetVolumeInformationA ?
+        g_realGetVolumeInformationA(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
+            lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
+            lpFileSystemNameBuffer, nFileSystemNameSize) :
+        GetVolumeInformationA(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize,
+            lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags,
+            lpFileSystemNameBuffer, nFileSystemNameSize);
+
+    if (g_hwidCached && lpVolumeSerialNumber)
+        *lpVolumeSerialNumber = g_cachedHwid.Volume_Serial;
+
+    return result;
+}
+
+static BOOL WINAPI HookedGetComputerNameExW(
+    COMPUTER_NAME_FORMAT NameType, LPWSTR lpBuffer, LPDWORD lpnSize)
+{
+    if (!g_hwidCached || !lpnSize)
+    {
+        return g_realGetComputerNameExW ?
+            g_realGetComputerNameExW(NameType, lpBuffer, lpnSize) :
+            GetComputerNameExW(NameType, lpBuffer, lpnSize);
+    }
+
+    const WCHAR* source = g_cachedHwid.Host_Name_1;
+    if (NameType == ComputerNameDnsHostname || NameType == ComputerNameDnsDomain)
+        source = g_cachedHwid.Host_Name_2;
+    
+    if (!source || !source[0]) source = g_cachedHwid.Host_Name_1;
+
+    size_t sourceLen = wcslen(source);
+    if (!lpBuffer)
+    {
+        *lpnSize = (DWORD)(sourceLen + 1);
+        return TRUE;
+    }
+
+    if (*lpnSize < (DWORD)(sourceLen + 1))
+    {
+        *lpnSize = (DWORD)(sourceLen + 1);
+        SetLastError(ERROR_MORE_DATA);
+        return FALSE;
+    }
+
+    wcscpy(lpBuffer, source);
+    *lpnSize = (DWORD)sourceLen;
+    return TRUE;
+}
+
+static BOOL WINAPI HookedGetComputerNameExA(
+    COMPUTER_NAME_FORMAT NameType, LPSTR lpBuffer, LPDWORD lpnSize)
+{
+    // Simplified: Call W version and convert if needed, or just call real
+    return g_realGetComputerNameExA ?
+        g_realGetComputerNameExA(NameType, lpBuffer, lpnSize) :
+        GetComputerNameExA(NameType, lpBuffer, lpnSize);
+}
+
+// Minimal struct for MAC spoofing
+typedef struct _MY_IP_ADAPTER_ADDR {
+    ULONG Length;
+    DWORD IfIndex;
+    DWORD OperStatus;
+    ULONG PhysicalAddressLength;
+    UCHAR PhysicalAddress[8];
+} MY_IP_ADAPTER_ADDR, *PMY_IP_ADAPTER_ADDR;
+
+static ULONG WINAPI HookedGetAdaptersAddresses(
+    ULONG Family, ULONG Flags, PVOID Reserved,
+    PVOID pAdapterAddresses, PULONG pOutBufLen)
+{
+    if (!g_hwidCached || !pOutBufLen)
+    {
+        return g_realGetAdaptersAddresses ?
+            g_realGetAdaptersAddresses(Family, Flags, Reserved, pAdapterAddresses, pOutBufLen) :
+            ERROR_NOT_SUPPORTED;
+    }
+
+    if (!pAdapterAddresses)
+    {
+        *pOutBufLen = sizeof(MY_IP_ADAPTER_ADDR);
+        return ERROR_BUFFER_OVERFLOW;
+    }
+
+    PMY_IP_ADAPTER_ADDR pAdapter = (PMY_IP_ADAPTER_ADDR)pAdapterAddresses;
+    if (*pOutBufLen < sizeof(MY_IP_ADAPTER_ADDR)) return ERROR_BUFFER_OVERFLOW;
+
+    memset(pAdapter, 0, *pOutBufLen);
+    pAdapter->Length = sizeof(MY_IP_ADAPTER_ADDR);
+    pAdapter->IfIndex = 1;
+    pAdapter->OperStatus = 1; 
+    pAdapter->PhysicalAddressLength = 6;
+
+    // Parse MAC from cached string (00:11:22:33:44:55)
+    const WCHAR* macStr = g_cachedHwid.MAC_Address;
+    if (macStr && wcslen(macStr) >= 17)
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            WCHAR hex[3] = { macStr[i * 3], macStr[i * 3 + 1], 0 };
+            pAdapter->PhysicalAddress[i] = ParseHexByte(hex);
+        }
+    }
+
+    return ERROR_SUCCESS;
+}
+
+static DWORD WINAPI HookedGetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutBufLen)
+{
+    if (!g_hwidCached || !pOutBufLen)
+    {
+        return g_realGetAdaptersInfo ?
+            g_realGetAdaptersInfo(pAdapterInfo, pOutBufLen) :
+            ERROR_NOT_SUPPORTED;
+    }
+    
+    // Fallback to real if buffer logic is complex, or implement similar to above
+    return g_realGetAdaptersInfo ?
+        g_realGetAdaptersInfo(pAdapterInfo, pOutBufLen) :
+        GetAdaptersInfo(pAdapterInfo, pOutBufLen);
+}
+
+static BOOL WINAPI HookedDeviceIoControl(
+    HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer,
+    DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize,
+    LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped)
+{
+    if (g_hwidCached &&
+        dwIoControlCode == IOCTL_STORAGE_QUERY_PROPERTY &&
+        lpOutBuffer && nOutBufferSize >= sizeof(STORAGE_DEVICE_DESCRIPTOR) &&
+        lpBytesReturned)
+    {
+        PSTORAGE_PROPERTY_QUERY pQuery = (PSTORAGE_PROPERTY_QUERY)lpInBuffer;
+        if (pQuery && pQuery->PropertyId == StorageDeviceProperty &&
+            pQuery->QueryType == PropertyStandardQuery)
+        {
+            memset(lpOutBuffer, 0, nOutBufferSize);
+            PSTORAGE_DEVICE_DESCRIPTOR pDesc = (PSTORAGE_DEVICE_DESCRIPTOR)lpOutBuffer;
+            pDesc->Version = sizeof(STORAGE_DEVICE_DESCRIPTOR);
+            pDesc->Size = sizeof(STORAGE_DEVICE_DESCRIPTOR);
+
+            size_t serialLen = wcslen(g_cachedHwid.Disk_Serial);
+            if (serialLen > 0 && nOutBufferSize > sizeof(STORAGE_DEVICE_DESCRIPTOR) + serialLen * 2)
+            {
+                pDesc->SerialNumberOffset = (ULONG)sizeof(STORAGE_DEVICE_DESCRIPTOR);
+                PWCHAR serialDest = (PWCHAR)((BYTE*)lpOutBuffer + pDesc->SerialNumberOffset);
+                memcpy(serialDest, g_cachedHwid.Disk_Serial, serialLen * sizeof(WCHAR));
+            }
+            *lpBytesReturned = sizeof(STORAGE_DEVICE_DESCRIPTOR);
+            return TRUE;
+        }
+    }
+
+    return g_realDeviceIoControl ?
+        g_realDeviceIoControl(hDevice, dwIoControlCode, lpInBuffer, nInBufferSize,
+            lpOutBuffer, nOutBufferSize, lpBytesReturned, lpOverlapped) :
+        DeviceIoControl(hDevice, dwIoControlCode, lpInBuffer, nInBufferSize,
+            lpOutBuffer, nOutBufferSize, lpBytesReturned, lpOverlapped);
+}
+
+static UINT WINAPI HookedGetSystemFirmwareTable(
+    DWORD FirmwareTableProvider, DWORD FirmwareTableID, PVOID pFirmwareTableBuffer, DWORD BufferSize)
+{
+    if (!g_hwidCached || !pFirmwareTableBuffer)
+    {
+        return g_realGetSystemFirmwareTable ?
+            g_realGetSystemFirmwareTable(FirmwareTableProvider, FirmwareTableID, pFirmwareTableBuffer, BufferSize) :
+            GetSystemFirmwareTable(FirmwareTableProvider, FirmwareTableID, pFirmwareTableBuffer, BufferSize);
+    }
+
+    // Spoof RSMB (SMBIOS)
+    if (FirmwareTableProvider == 'RSMB')
+    {
+        const WCHAR* uuid = g_cachedHwid.SMBIOS_UUID;
+        if (uuid && uuid[0])
+        {
+            size_t uuidBytes = wcslen(uuid) * sizeof(WCHAR);
+            if (uuidBytes <= BufferSize)
+            {
+                memcpy(pFirmwareTableBuffer, uuid, uuidBytes);
+                return (UINT)uuidBytes;
+            }
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return (UINT)uuidBytes;
+        }
+    }
+    
+    return g_realGetSystemFirmwareTable ?
+        g_realGetSystemFirmwareTable(FirmwareTableProvider, FirmwareTableID, pFirmwareTableBuffer, BufferSize) :
+        GetSystemFirmwareTable(FirmwareTableProvider, FirmwareTableID, pFirmwareTableBuffer, BufferSize);
+}
+
+static FARPROC WINAPI HookedGetProcAddress(HMODULE hModule, LPCSTR lpProcName)
+{
+    FARPROC pReal = g_realGetProcAddress ?
+        g_realGetProcAddress(hModule, lpProcName) :
+        GetProcAddress(hModule, lpProcName);
+
+    if (!pReal || !lpProcName) return pReal;
+
+    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
+    HMODULE hAdvapi32 = GetModuleHandleW(L"advapi32.dll");
+
+    if (hModule == hKernel32)
+    {
+        if (lstrcmpA(lpProcName, "GetVolumeInformationW") == 0) return (FARPROC)HookedGetVolumeInformationW;
+        if (lstrcmpA(lpProcName, "GetVolumeInformationA") == 0) return (FARPROC)HookedGetVolumeInformationA;
+        if (lstrcmpA(lpProcName, "GetComputerNameExW") == 0) return (FARPROC)HookedGetComputerNameExW;
+        if (lstrcmpA(lpProcName, "DeviceIoControl") == 0) return (FARPROC)HookedDeviceIoControl;
+        if (lstrcmpA(lpProcName, "GetSystemFirmwareTable") == 0) return (FARPROC)HookedGetSystemFirmwareTable;
+    }
+    if (hModule == hAdvapi32)
+    {
+        if (lstrcmpA(lpProcName, "RegQueryValueExW") == 0) return (FARPROC)HookedRegQueryValueExW;
+    }
+
+    return pReal;
+}
+
+static LONG WINAPI HookedRegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData)
+{
+    LONG result = g_realRegQueryValueExW ?
+        g_realRegQueryValueExW(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData) :
+        RegQueryValueExW(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData);
+
+    if (!g_hwidCached || !lpValueName || !lpcbData) return result;
+
+    const WCHAR* spoofValue = NULL;
+    if (lstrcmpW(lpValueName, L"ProcessorNameString") == 0) spoofValue = g_cachedHwid.CPU_Name;
+    else if (lstrcmpW(lpValueName, L"SystemSerialNumber") == 0) spoofValue = g_cachedHwid.System_Serial;
+    else if (lstrcmpW(lpValueName, L"BIOSVendor") == 0) spoofValue = g_cachedHwid.BIOS_Vendor;
+
+    if (spoofValue && spoofValue[0])
+    {
+        size_t valueBytes = wcslen(spoofValue) * sizeof(WCHAR);
+        if (lpData && *lpcbData >= (DWORD)(valueBytes + sizeof(WCHAR)))
+        {
+            memcpy(lpData, spoofValue, valueBytes + sizeof(WCHAR));
+            if (lpType) *lpType = REG_SZ;
+            *lpcbData = (DWORD)valueBytes;
+            return ERROR_SUCCESS;
+        }
+        else if (!lpData)
+        {
+            if (lpType) *lpType = REG_SZ;
+            *lpcbData = (DWORD)(valueBytes + sizeof(WCHAR));
+            return ERROR_SUCCESS;
+        }
+    }
+    return result;
+}
+
+static LONG WINAPI HookedRegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData)
+{
+    return g_realRegQueryValueExA ?
+        g_realRegQueryValueExA(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData) :
+        RegQueryValueExA(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData);
+}
+
+static HRESULT WINAPI HookedCoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter, DWORD dwClsContext, REFIID riid, LPVOID* ppv)
+{
+    return g_realCoCreateInstance ?
+        g_realCoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv) :
+        CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv);
+}
+
+// ============================================================
+// DllMain
+// ============================================================
+extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpReserved)
+{
+    switch (dwReason)
+    {
+    case DLL_PROCESS_ATTACH:
+    {
+        DisableThreadLibraryCalls(hInstance);
+        g_moduleHandle = hInstance;
+
+        InitializeCriticalSection(&g_hwidCriticalSection);
+        InitializeCriticalSection(&g_iatHookCriticalSection);
+
+        DebugLogStr(L"DLLMAIN", L"ATTACH_START");
+
+        // 1. Read HWID Data
+        ReadHwidSharedMemory();
+
+        // 2. Determine Hooks
+        g_hookGroups = DetermineHookGroups();
+        
+        // 3. Install Hooks Synchronously
+        HookHostAPIsByGroups(NULL, g_hookGroups);
+
+        DebugLogStr(L"DLLMAIN", L"ATTACH_COMPLETE");
+        return TRUE;
+    }
+
+    case DLL_PROCESS_DETACH:
+    {
+        UnhookAllIAT();
+        DeleteCriticalSection(&g_hwidCriticalSection);
+        DeleteCriticalSection(&g_iatHookCriticalSection);
+        break;
+    }
+    }
+    return TRUE;
+}
