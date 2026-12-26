@@ -595,7 +595,21 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpRes
         // Initialize TLS
         InitializeRuntime();
 
-        // Create worker thread so DllMain returns quickly (avoids loader-lock deadlocks)
+        // Read HWID shared memory BEFORE installing hooks, so hooks
+        // have cached spoofed data to return.
+        ReadHwidSharedMemory();
+
+        // Decide which hook groups to enable and install IAT hooks
+        // SYNCHRONOUSLY before DllMain returns. This guarantees the
+        // hooks are in place when LoadLibraryW returns to the injector,
+        // eliminating the async race where the target's main thread
+        // could call a hooked API before the worker thread installed it.
+        g_hookGroups = DetermineHookGroups();
+        HookHostAPIsByGroups(NULL, g_hookGroups);
+
+        // Create worker thread for the remaining heavy init
+        // (CPUID trap, events, trampoline, VEH, etc.) — these do not
+        // affect hook interception and can run asynchronously.
         HANDLE hWorker = CreateThread(NULL, 0, PayloadWorkerThread, hInstance, 0, NULL);
         if (hWorker)
             CloseHandle(hWorker);
@@ -1590,9 +1604,10 @@ static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups)
 
 static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
 {
-    // Decide which hook groups to enable for this target
-    g_hookGroups = DetermineHookGroups();
-    ReadHwidSharedMemory();
+    // NOTE: g_hookGroups, ReadHwidSharedMemory() and HookHostAPIsByGroups()
+    // are already done synchronously in DllMain before this thread starts.
+    // This worker thread handles the remaining init that doesn't affect
+    // hook interception: CPUID trap, PEB walk, events, trampoline, VEH.
 
     // Link the HWID cache to the CPUID trapper and install the CPUID trap
     // (only if HOOK_CPUID is enabled — this is the highest-detection component)
@@ -1602,9 +1617,6 @@ static int __stdcall InitializePayload(HMODULE hInst, int a2, int a3)
         InstallCpuidTrap();
         InstallCpuidTrapOnAllThreads();
     }
-
-    // Hook hardware APIs according to the selected groups
-    HookHostAPIsByGroups(NULL, g_hookGroups);
 
     // Walk PEB for target matching (guarded by SEH)
     WalkPEBForTarget();
