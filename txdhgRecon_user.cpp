@@ -269,7 +269,7 @@ static PROC GetIATEntryAddress(HMODULE hModule, LPCSTR targetModuleName, LPCSTR 
             i++;
         }
     }
-    DebugLogStr(L"IAT_FUNC_MISS", targetFuncName);
+    DebugLogStr(L"IAT_FUNC_MISS", L"unknown");
     return NULL;
 }
 
