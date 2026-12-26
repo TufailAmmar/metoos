@@ -207,6 +207,10 @@ static PROC GetIATEntryAddress(HMODULE hModule, LPCSTR targetModuleName, LPCSTR 
     return NULL;
 }
 
+// ---- Debug log to file (no CRT, safe in DllMain) ----
+static void DebugLogDword(const WCHAR* label, DWORD val);
+static void DebugLogStr(const WCHAR* label, const WCHAR* msg);
+
 static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetFunc,
                             PROC pHook, PROC* ppOriginal)
 {
@@ -563,8 +567,6 @@ static int  __stdcall ReplacementHook(int a1, int a2, wchar_t* a3, int a4, int a
 static void ReadHwidSharedMemory(void);
 static DWORD DetermineHookGroups(void);
 static BOOL HookHostAPIsByGroups(HMODULE hHostModule, DWORD groups);
-static void DebugLogDword(const WCHAR* label, DWORD val);
-static void DebugLogStr(const WCHAR* label, const WCHAR* msg);
 
 // ---- Debug log to file (no CRT, safe in DllMain) ----
 static void DebugLogDword(const WCHAR* label, DWORD val)
