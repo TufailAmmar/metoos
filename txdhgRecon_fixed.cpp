@@ -222,12 +222,9 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
             return FALSE;
         }
 
-        DebugLogA("HookIATFunction: found import in host IAT");
-
         DWORD oldProtect = 0;
         if (!VirtualProtect(pIATSlot, sizeof(PROC), PAGE_READWRITE, &oldProtect))
         {
-            DebugLogA("HookIATFunction: VirtualProtect failed");
             LeaveCriticalSection(&g_iatHookCriticalSection);
             return FALSE;
         }
@@ -239,7 +236,6 @@ static BOOL HookIATFunction(HMODULE hModule, LPCSTR targetModule, LPCSTR targetF
         SIZE_T written = 0;
         if (!WriteProcessMemory(GetCurrentProcess(), pIATSlot, &pHook, sizeof(PROC), &written))
         {
-            DebugLogA("HookIATFunction: WriteProcessMemory failed");
             VirtualProtect(pIATSlot, sizeof(PROC), oldProtect, &oldProtect);
             LeaveCriticalSection(&g_iatHookCriticalSection);
             return FALSE;
